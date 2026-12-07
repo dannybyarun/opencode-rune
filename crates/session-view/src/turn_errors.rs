@@ -287,10 +287,153 @@ pub fn notice<S: TimelineHost>(s: &S, p: &Pal, n: &Notice, run: crate::compactio
     notice_with(s, p, n, None, None, run)
 }
 
+/// Compact bare-mark notice row rendered inside an expanded `ContextGroup`'s `14 pt` nested rail.
+pub fn grouped_notice<S: TimelineHost>(s: &S, p: &Pal, n: &Notice) -> El {
+    notice_classic(s, p, n, None, None, crate::compaction::Run::default())
+}
+
 /// Like [`notice`], supporting paired agent+model switch dividers (`alongside`) and multi-switch
 /// model comparison from the first switch's `previous` (`from`, `packages/session-ui/src/timeline-next/row.tsx:894-955`,
 /// `separator.tsx:34-43`, `opencode#67519`).
 pub fn notice_with<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    n: &Notice,
+    alongside: Option<&Notice>,
+    from: Option<&Notice>,
+    run: crate::compaction::Run,
+) -> El {
+    if s.timeline_tiles() {
+        return notice_tile(s, p, n, alongside, from, run);
+    }
+    notice_classic(s, p, n, alongside, from, run)
+}
+
+fn notice_tile<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    n: &Notice,
+    alongside: Option<&Notice>,
+    from: Option<&Notice>,
+    run: crate::compaction::Run,
+) -> El {
+    use crate::activity::tiles::{self, TileKind, TileState};
+    if matches!(n.kind, NoticeKind::Agent { .. } | NoticeKind::Model { .. }) {
+        return switched_divider(s, p, n, alongside, from, run);
+    }
+    let frame = tiles::frame_of(s.knobs());
+    let rm = s.reduced_motion();
+    let rule_row = |st: TileState, left: El, right: Option<El>, said: String| {
+        let slot_el = tiles::slot(p, frame, TileKind::Rule, st, 22.0, rm);
+        tiles::row_line("notice", 22.0, slot_el, left, right).role("status").label(said)
+    };
+    match &n.kind {
+        NoticeKind::Agent { .. } | NoticeKind::Model { .. } => unreachable!(),
+        NoticeKind::Instructions { sources } => {
+            let label = opencode_i18n::t!("ui.sessionTimeline.notice.instructionsUpdated");
+            let mut left = row()
+                .key("left")
+                .gap(6.0)
+                .center_y()
+                .shrink()
+                .min_w(0.0)
+                .child(text(label).key("label").font(UI).color(p.muted).truncate_fade().shrink().min_w(0.0));
+            if !sources.is_empty() {
+                left = left.child(text(sources.join(", ")).key("sources").font(UI).color(p.faint).truncate_fade().shrink().min_w(0.0));
+            }
+            rule_row(TileState::Done, left, None, label.to_owned())
+        }
+        NoticeKind::Restart => {
+            let label = opencode_i18n::t!("ui.sessionTimeline.notice.restart");
+            let left = text(label).key("label").font(UI).color(p.muted).truncate_fade().shrink().min_w(0.0);
+            rule_row(TileState::Done, left, None, label.to_owned())
+        }
+        NoticeKind::Finished(f) if f.subagent => match crate::activity::events::notice_event(n) {
+            Some(e) => crate::activity::event_row::subagent(s, p, session_of(s), &e),
+            None => col(),
+        },
+        NoticeKind::Finished(_) => {
+            let key = format!("ev-{}", n.id);
+            let open = s.expanded().contains(&key);
+            let events: Vec<_> = crate::activity::events::notice_event(n).into_iter().collect();
+            let hold = format!("n-{}/trigger", n.id);
+            crate::activity::event_row::view(
+                s,
+                p,
+                session_of(s),
+                &key,
+                &events,
+                open,
+                crate::disclosure::set::<S>(key.clone(), false, hold.clone()),
+                crate::disclosure::collapse::<S>(key.clone(), false, hold),
+            )
+        }
+        NoticeKind::Idle => col(),
+        NoticeKind::Job { id, script: Some(outcome), .. } => {
+            use opencode_kit::model::Outcome;
+            let (st, word, full_label) = match outcome {
+                Outcome::Error => (
+                    TileState::Failed,
+                    Some((opencode_i18n::t!("ui.toolErrorCard.failed"), p.danger)),
+                    opencode_i18n::t!("ui.sessionTimeline.notice.failed", actor = "Script"),
+                ),
+                Outcome::Cancelled => (
+                    TileState::Done,
+                    Some((opencode_i18n::t!("ui.timeline.event.stopped"), p.muted)),
+                    opencode_i18n::t!("ui.sessionTimeline.notice.cancelled", actor = "Script"),
+                ),
+                Outcome::Completed => (
+                    TileState::Done,
+                    None,
+                    opencode_i18n::t!("ui.sessionTimeline.notice.finished", actor = "Script"),
+                ),
+            };
+            let command = script_line(s, id);
+            let words = command.as_ref().map_or_else(|| full_label.clone(), |c| format!("{full_label} {c}"));
+            let left = if let Some(c) = command {
+                let code_font = crate::style::TOOL_CODE;
+                let line = text(c).key("command").dir(rune::Direction::Ltr).font(code_font).color(p.text).truncate_fade();
+                crate::style::align_baseline(readable(p, line).shrink().min_w(0.0), UI, code_font)
+            } else {
+                let fallback = if word.is_some() {
+                    opencode_i18n::t!("ui.timeline.script.title").to_owned()
+                } else {
+                    full_label
+                };
+                text(fallback).key("label").font(UI).color(p.muted).truncate_fade().shrink().min_w(0.0)
+            };
+            let slot_el = tiles::slot(p, frame, TileKind::Script, st, 22.0, rm);
+            let right = tiles::right_meta(p, word, None, None);
+            tiles::row_line("notice", 22.0, slot_el, left, right).role("status").label(words)
+        }
+        NoticeKind::Job { description: t, script: None, required, .. } => {
+            let (st, word, ink) = if *required {
+                (TileState::Failed, Some((opencode_i18n::t!("ui.toolErrorCard.failed"), p.danger)), p.text)
+            } else {
+                (TileState::Done, None, p.muted)
+            };
+            let left = text(t.clone()).key("label").font(UI).color(ink).truncate_fade().shrink().min_w(0.0);
+            rule_row(st, left, tiles::right_meta(p, word, None, None), t.clone())
+        }
+        NoticeKind::Text(t) => {
+            let left = text(t.clone()).key("label").font(UI).color(p.muted).truncate_fade().shrink().min_w(0.0);
+            rule_row(TileState::Done, left, None, t.clone())
+        }
+        NoticeKind::Moved { directory, .. } => {
+            let words = row()
+                .key("words")
+                .gap(6.0)
+                .center_y()
+                .shrink()
+                .min_w(0.0)
+                .child(text(opencode_i18n::t!("ui.sessionTimeline.notice.movedTo")).key("label").font(UI).color(p.faint))
+                .child(text(directory.clone()).key("value").font(UI).color(p.faint).truncate_fade().shrink().min_w(0.0));
+            crate::compaction::divider_of(s, p, words, run)
+        }
+    }
+}
+
+fn notice_classic<S: TimelineHost>(
     s: &S,
     p: &Pal,
     n: &Notice,
