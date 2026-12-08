@@ -111,6 +111,31 @@ a proot orphaned by a crash.
 The APK is ~160 MB because the binary and rootfs ship inside it; that is the price of "open the
 app and it works" with no download step. Only `arm64-v8a` is supported.
 
+## Install on a phone
+
+The CI artifact is a debug-signed `arm64-v8a` APK (`opencode-android-arm64-v8a.apk`); a copy of
+the latest green build sits at `/sdcard/Ya/opencode-rune-selfhosted-arm64.apk`.
+
+```
+adb install -r opencode-android-arm64-v8a.apk
+# or: open the file with the phone's file manager and allow install from that app
+```
+
+First launch extracts the Linux image (a minute or two on a phone), then shows the session list:
+
+- **New session** creates one in the app's private workspace (guest `/workspace`, host
+  `files/opencode/projects`); the composer's bottom row picks the agent and model.
+- A fresh install's default `opencode` model has a free-usage limit. If a turn ends with
+  "Free usage limit reached", open **Providers**, tap the provider you have an account with
+  (`anthropic`, `openai`, …), paste its API key, then pick one of its models in the composer.
+- Attachments go through the system document picker (images, PDFs, text); files are sent inline
+  in the prompt (20 MB each).
+- Back (or the header's `‹ Sessions`) dismisses a picker, then leaves the session. A foreground
+  notification keeps the bundled server alive when the app is backgrounded; swiping the app from
+  Recents stops it.
+- `files/opencode/server.log` inside the app's data dir has the guest server's output; the list
+  screen's **Try again** restarts a server that stopped answering.
+
 ## Constraints
 
 - Rune Android host: minSdk 26, `arm64-v8a`/`x86_64` (the bundled server is arm64 only).
