@@ -23,7 +23,7 @@ use session_view::ViewState;
 
 const MAX_ROWS: usize = 50;
 
-pub(crate) type SessionRow = (String, String); // (id, title)
+pub(crate) use opencode_kit::model::SessionInfo;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Screen {
@@ -38,7 +38,7 @@ pub struct State {
     status: String,
     error: Option<String>,
     busy: bool,
-    pub(crate) sessions: Vec<SessionRow>,
+    pub(crate) sessions: Vec<SessionInfo>,
     pub(crate) screen: Screen,
     /// Live transcripts, one per visited session (kept when going back to the list).
     pub(crate) transcripts: HashMap<String, opencode_kit::model::Transcript>,
@@ -58,6 +58,8 @@ pub struct State {
     pub(crate) poll: Option<Arc<AtomicBool>>,
     pub(crate) send_error: Option<String>,
     pub(crate) replying: HashSet<String>,
+    /// The composer's agent/model pickers (providers, models, agents from the bundled server).
+    pub(crate) pickers: session_view::pickers::Pickers,
 }
 
 impl Default for State {
@@ -86,27 +88,20 @@ impl Default for State {
             poll: None,
             send_error: None,
             replying: HashSet::new(),
+            pickers: session_view::pickers::Pickers::default(),
         }
     }
 }
 
 /// The server's session index (`parentID=null` keeps subagent sessions out), flattened to
 /// `(id, title)`. Same path Desktop's home list uses.
-fn fetch_sessions() -> Result<Vec<SessionRow>, String> {
+fn fetch_sessions() -> Result<Vec<SessionInfo>, String> {
     let server = runtime::server().ok_or("the bundled server has no password yet")?;
     let body = server
         .get("/api/session?parentID=null&archived=false&order=desc&limit=50")
         .map_err(|e| e.to_string())?;
     Ok(opencode_kit::model::parse_sessions(&body)
         .into_iter()
-        .map(|s| {
-            let title = if s.title.is_empty() {
-                "Untitled".to_owned()
-            } else {
-                s.title
-            };
-            (s.id, title)
-        })
         .take(MAX_ROWS)
         .collect())
 }
@@ -192,14 +187,15 @@ fn list_page(s: &State, cx: &mut Cx<State>) -> El {
                 .color(t.text_secondary),
         );
     }
-    for (id, title) in s.sessions.clone() {
+    for info in s.sessions.clone() {
+        let title = if info.title.is_empty() { "Untitled".to_owned() } else { info.title };
         let row_title = title.clone();
         let row = el()
             .w_full()
             .padding(14.0)
             .radius(10.0)
             .fill(t.card)
-            .on_press(move |s: &mut State| session::open(s, id.clone(), row_title.clone()))
+            .on_press(move |s: &mut State| session::open(s, info.id.clone(), row_title.clone()))
             .child(text(title).font(type_::BODY).color(t.text));
         page = page.child(row);
     }
@@ -238,6 +234,7 @@ fn start_boot(s: &mut State) {
                     s.error = None;
                     s.status = "Server ready".into();
                     refresh(s);
+                    session::load_catalog(s);
                 }
                 Err(e) => {
                     s.ready = false;

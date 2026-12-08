@@ -14,6 +14,7 @@ use rune::{Cx, El, TextEdit, Tx, TextStyle, col, el, row, text};
 use rune_knobs::Knobs;
 use session_view::composer::ComposerHost;
 use session_view::dock::DockHost;
+use session_view::pickers::{Effort, PickerHost, Selection};
 use session_view::TimelineHost;
 
 use crate::runtime;
@@ -65,6 +66,44 @@ fn busy_raw(messages: &serde_json::Value) -> bool {
         .is_some_and(|m| {
             m["role"].as_str() == Some("assistant") && m["time"]["completed"].is_null()
         })
+}
+
+/// The workspace the pickers list providers for, as a query value (`/workspace`).
+fn location_query() -> String {
+    let dir = runtime::WORKSPACE.replace('/', "%2F");
+    format!("location%5Bdirectory%5D={dir}")
+}
+
+/// Reads the provider, model and agent lists the composer's pickers draw. The server has
+/// them per directory; one read at boot is enough (providers rarely change).
+pub(crate) fn load_catalog(s: &mut State) {
+    let Some(handle) = s.handle.clone() else {
+        return;
+    };
+    let _ = rune::task::spawn("android-catalog", move || {
+        let result = server().map(|server| {
+            let q = location_query();
+            let get = |path: &str| server.get(&format!("{path}?{q}")).ok();
+            (get("/api/provider"), get("/api/model"), get("/api/agent"), get("/api/config"))
+        });
+        if let Ok((providers, models, agents, config)) = result {
+            handle.update_if(move |s: &mut State, _tx| {
+                if let Some(v) = &providers {
+                    s.pickers.load_providers(v);
+                }
+                if let Some(v) = &models {
+                    s.pickers.load_models(v);
+                }
+                if let Some(v) = &agents {
+                    s.pickers.load_agents(v);
+                }
+                if let Some(v) = &config {
+                    s.pickers.load_config(v);
+                }
+                true
+            });
+        }
+    });
 }
 
 /// Opens `id`: resets the per-session view state, draws the composer, and starts the poller.
@@ -219,11 +258,14 @@ impl State {
             return;
         };
         let mid = opencode_kit::client::message_id();
+        let pick = self.selection();
         self.edit = TextEdit::new("");
         self.send_error = None;
         let prompt = opencode_kit::prompt::Prompt {
             id: Some(mid.clone()),
             text: text.clone(),
+            agent: (!pick.agent.is_empty()).then(|| pick.agent.clone()),
+            model: (!pick.model.id.is_empty()).then_some(pick.model.clone()),
             ..Default::default()
         };
         self.local
@@ -396,8 +438,8 @@ impl TimelineHost for State {
         session_title(self).map(str::to_owned).or_else(|| {
             self.sessions
                 .iter()
-                .find(|(id, _)| id == session)
-                .map(|(_, title)| title.clone())
+                .find(|info| info.id == session)
+                .map(|info| info.title.clone())
         })
     }
     fn content_width(&self) -> f32 {
@@ -439,6 +481,9 @@ impl ComposerHost for State {
     }
     fn composer_placeholder(&self) -> String {
         "Message OpenCode…".to_owned()
+    }
+    fn composer_toolbar_items(&self, p: &session_view::palette::Pal, _scope: &str, _queues: bool) -> Vec<El> {
+        session_view::pickers::view::triggers(self, p)
     }
 }
 
@@ -482,12 +527,38 @@ impl DockHost for State {
     }
 }
 
+impl PickerHost for State {
+    fn pickers(&self) -> &session_view::pickers::Pickers {
+        &self.pickers
+    }
+    fn pickers_mut(&mut self) -> &mut session_view::pickers::Pickers {
+        &mut self.pickers
+    }
+    fn picker_scope(&self) -> String {
+        session_id(self).unwrap_or("draft").to_owned()
+    }
+    fn picker_running(&self) -> Option<Selection> {
+        let id = session_id(self)?;
+        let info = self.sessions.iter().find(|info| info.id == id)?;
+        Some(Selection {
+            model: info.model.clone(),
+            agent: info.agent.clone(),
+            effort: Effort::Inherited,
+        })
+    }
+    fn picker_fallback_model(&self) -> Option<opencode_kit::model::ModelRef> {
+        self.pickers.fallback_model()
+    }
+}
+
 /// The app's per-frame poll: advances the shared timeline's animations.
 pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     s.clock = now;
     s.now_ms = now_ms();
     let resized = std::mem::take(&mut s.width_dirty);
-    resized | session_view::poll(s, now, tx)
+    resized
+        | session_view::poll(s, now, tx)
+        | session_view::pickers::hover::poll(s, now, tx)
 }
 
 /// Connects the timeline's background wakers (image decoding, display math).
@@ -549,6 +620,8 @@ pub(crate) fn page(s: &State, cx: &mut Cx<State>) -> El {
     let t = tok::theme(dark);
     let p = session_view::palette::pal(dark);
     session_view::themes::set_active("");
+    // A phone is narrower than every breakpoint the shared UI has; drawers already do this.
+    session_view::style::set_narrow(true);
     session_view::scroller::set_device_scale(cx.env().scale);
     session_view::style::set_content_w(s.content_width());
     let [top, right, bottom, left] = cx.safe_area();
@@ -594,7 +667,9 @@ pub(crate) fn page(s: &State, cx: &mut Cx<State>) -> El {
 
     page = page.child(session_view::composer::dock(s, p));
 
+    let mut overlays = session_view::overlays(s, p, cx);
+    overlays.extend(session_view::pickers::view::layer(s, p));
     let mut root = el().w_full().h_full().fill(t.bg).child(page);
-    root = root.children(session_view::overlays(s, p, cx));
+    root = root.children(overlays);
     root
 }

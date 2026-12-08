@@ -33,6 +33,7 @@ and the app's own phone UI is small enough to own.
 | Transcript timeline (`session-view`, same widgets as desktop) | done (phase 3b) |
 | Composer, send, stop/steer, permissions and question docks | done (phase 3b) |
 | Auto-refresh while a turn streams (0.6 s), slower when idle | done (phase 3b) |
+| Agent / model / effort pickers in the composer (shared `session-view::pickers`) | done (phase 3c) |
 | Keep alive in background (foreground service) | phase 4 |
 | Polished phones UI, share, deep links, release signing | phase 4 |
 
