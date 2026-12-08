@@ -128,6 +128,7 @@ fn tail_event(ty: &str) -> bool {
     ty.starts_with("session.text.")
         || ty.starts_with("session.reasoning.")
         || ty.starts_with("session.tool.")
+        || ty.starts_with("session.shell.")
         || ty.starts_with("session.step.")
         || ty.starts_with("session.execution.")
         || ty.starts_with("session.compaction.")
@@ -197,14 +198,32 @@ impl App {
             let item = &e.data["item"];
             let queue_open = e.done.inbox && !e.done.transcript && ((ty == "session.inbox.enqueued" && item["type"] == "user" && item["delivery"] == "queue") || (ty == "session.inbox.delivery.changed" && e.data["delivery"] == "queue"));
             let steer_open = e.done.inbox && !e.done.transcript && ((ty == "session.inbox.enqueued" && item["type"] == "user" && item["delivery"] == "steer") || (ty == "session.inbox.delivery.changed" && e.data["delivery"] == "steer"));
+            let inbox_notice = e.done.inbox && matches!(ty, "session.inbox.enqueued" | "session.inbox.delivered" | "session.inbox.cancelled");
             let animate = smooth
                 && (queue_open
                     || steer_open
+                    || inbox_notice
                     || e.done.queued_delivery
                     // A delivered steer's Pending fades as its prompt lands.
                     || e.done.steer_delivery
                     || (e.done.transcript
-                        && matches!(ty, "session.text.delta" | "session.reasoning.delta" | "session.reasoning.started" | "session.reasoning.ended" | "session.tool.input.started" | "session.tool.called" | "session.tool.progress" | "session.tool.success" | "session.tool.failed")));
+                        && (opencode_kit::model::is_notice_event(ty)
+                            || ty.starts_with("session.compaction.")
+                            || matches!(
+                                ty,
+                                "session.text.delta"
+                                    | "session.reasoning.delta"
+                                    | "session.reasoning.started"
+                                    | "session.reasoning.ended"
+                                    | "session.tool.input.started"
+                                    | "session.tool.called"
+                                    | "session.tool.progress"
+                                    | "session.tool.success"
+                                    | "session.tool.failed"
+                                    | "session.shell.started"
+                                    | "session.shell.ended"
+                                    | "session.step.failed"
+                            ))));
             if animate {
                 tx.animated();
             }

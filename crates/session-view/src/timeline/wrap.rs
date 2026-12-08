@@ -7,8 +7,29 @@
 use rune::{El, col, el};
 
 use crate::TimelineHost;
+use crate::detail::Category;
 
-use super::{RowContent, RowSpec, turn_words};
+use super::{RowContent, RowSpec, TurnRowKind, turn_words};
+
+/// Bottom feather (points) for compact single-line 28 pt rows (`Subagent`, `CompactionQueued`,
+/// and closed `folds()` triggers) so a 24 pt stack mask neither buries a 28 pt arrival nor leaves
+/// a 0 pt razor cut.
+const COMPACT_FEATHER: f32 = 10.0;
+/// Bottom feather (points) for non-container error and question rows mounting or opening.
+const CARD_MOUNT_FEATHER: f32 = 12.0;
+/// Bottom feather (points) for subtle 16 pt turn hairline dividers (`d-*`).
+const DIVIDER_FEATHER: f32 = 6.0;
+
+/// How a foldable row ([`RowSpec::folds`]) clips and feathers its moving bottom edge.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FoldEdge {
+    /// Open container (`#1362`): child cards and outputs toggle inside without outer feathering.
+    Open,
+    /// Springing shut (`Disclosure::Shutting`): clips and feathers over `FOLD_FEATHER`.
+    Closing,
+    /// Closed single-line trigger (or non-container error/question): enters with a soft feather.
+    Closed,
+}
 
 impl RowSpec {
     /// A row that folds open and shut under its header, held in `expanded` by its row key or
@@ -62,6 +83,44 @@ impl RowSpec {
                 || crate::disclosure::is_shutting(s, &format!("{base}-error"));
         }
         self.key.strip_prefix("q-").is_some_and(|id| crate::disclosure::is_shutting(s, &crate::tools::key(id)))
+    }
+
+    /// Classifies a foldable row's bottom-edge feather phase (`Open`, `Closing`, or `Closed`).
+    fn fold_edge_state<S: TimelineHost>(&self, s: &S) -> FoldEdge {
+        if self.shutting(s) {
+            return FoldEdge::Closing;
+        }
+        let detail = s.timeline_detail();
+        let open_container = if self.key.starts_with("e-") {
+            false
+        } else if let Some(id) = self.key.strip_prefix("q-") {
+            s.expanded().contains(&format!("{}-error", crate::tools::key(id)))
+        } else if self.key.starts_with("th-") {
+            crate::disclosure::is_open(s, &self.disclosure(), detail.expanded(Category::Thinking))
+        } else if self.key.starts_with("c-") {
+            let d = self.disclosure();
+            crate::disclosure::is_open(s, &d, d.starts_with("r-") && detail.expanded(Category::Thinking))
+        } else if self.key.starts_with("n-")
+            || matches!(self.content, RowContent::Compaction { piece: crate::compaction::Piece::Quiet, .. })
+        {
+            s.expanded().contains(&self.disclosure())
+        } else if let Some(id) = self.key.strip_prefix("p-") {
+            match &self.content {
+                RowContent::Turn { kind: TurnRowKind::Calls { kind: crate::turns::Calls::Reads, .. }, .. } => false,
+                RowContent::Turn { kind: TurnRowKind::Calls { kind: crate::turns::Calls::Files, .. }, .. } => {
+                    detail.expanded(Category::Edit) || s.expanded().contains(&self.disclosure())
+                }
+                _ => {
+                    let base = crate::tools::key(id);
+                    crate::disclosure::is_open(s, &base, detail.expanded(Category::Shell))
+                        || s.expanded().contains(&format!("{base}/output"))
+                        || s.expanded().contains(&format!("{base}-error"))
+                }
+            }
+        } else {
+            false
+        };
+        if open_container { FoldEdge::Open } else { FoldEdge::Closed }
     }
 
     /// The disclosure key of the fold a prompt row holds open: its long prompt (`fold.rs`), or
@@ -153,11 +212,22 @@ impl RowSpec {
             // moves: a short group lands first, and its steps flashed over the rows below (t1107).
             // An open group is a container: a tool or file toggling inside it moves its height, so
             // it feathers nothing and its cards and trailing Output rows are never faded or
-            // clipped by a child's fold (#1362). Only the row folding itself shut feathers.
-            let closing = self.shutting(s);
+            // clipped by a child's fold (#1362). While closed (such as when mounting at the live
+            // tail), it keeps a proportional 10–12 pt feather instead of a 0 pt razor cut.
             let rising_tall = s.expanded().opening_tail_skip(&self.disclosure()).is_some_and(|skip| skip > 0);
-            let row = if closing { row.clip_soft(0.0) } else { row };
-            let feather = if closing { k.get(&crate::disclosure::FOLD_FEATHER) } else { 0.0 };
+            let fold_edge = k.get(&crate::disclosure::FOLD_FEATHER);
+            let (row, feather) = match self.fold_edge_state(s) {
+                FoldEdge::Closing => (row.clip_soft(0.0), fold_edge),
+                FoldEdge::Open => (row, 0.0),
+                FoldEdge::Closed => {
+                    let cap = if self.key.starts_with("e-") || self.key.starts_with("q-") {
+                        CARD_MOUNT_FEATHER
+                    } else {
+                        COMPACT_FEATHER
+                    };
+                    (row, cap.min(fold_edge))
+                }
+            };
             let spring = if rising_tall { crate::knobs::growth(k) } else { crate::disclosure::fold(k) };
             row.fold_glide(spring).fold_feather(feather)
         } else if matches!(self.content, RowContent::TurnDiff { .. }) {
@@ -167,6 +237,14 @@ impl RowSpec {
             let closing = crate::disclosure::is_shutting(s, &self.disclosure());
             let row = if closing { row.clip_soft(0.0) } else { row };
             row.fold_glide(crate::disclosure::fold(k)).fold_feather(k.get(&crate::disclosure::FOLD_FEATHER))
+        } else if self.key.starts_with("a-") || matches!(self.content, RowContent::CompactionQueued(_)) {
+            // Compact single-line subagent events and queued-compaction dividers use a proportional
+            // 10 pt bottom feather so a 24 pt stack mask never buries a 28 pt row on arrival.
+            let feather = COMPACT_FEATHER.min(k.get(&crate::disclosure::FOLD_FEATHER));
+            row.fold_glide(crate::disclosure::fold(k)).fold_feather(feather)
+        } else if matches!(self.content, RowContent::TurnDivider(_)) {
+            let feather = DIVIDER_FEATHER.min(k.get(&crate::disclosure::FOLD_FEATHER));
+            row.fold_glide(crate::disclosure::fold(k)).fold_feather(feather)
         } else {
             // Finished content opens in one quick glide, which a pinned timeline follows.
             row.arrives_whole()
