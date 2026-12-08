@@ -310,8 +310,10 @@ pub fn press(s: &mut App, uid: &str, tx: &mut Tx) {
     if drag::step(&mut state_mut(s).drag, drag::Event::Press(Some(uid.to_owned()))) != drag::Effect::Click {
         return;
     }
+    tx.instant();
     let live = s.kernel.slots.untracked(&LIVE);
-    let (cmd, shift) = (live.cmd.get(), live.shift.get());
+    let mods = tx.mods();
+    let (cmd, shift) = (live.cmd.get() || mods.cmd, live.shift.get() || mods.shift);
     if shift {
         let order = visible_uids(s).unwrap_or_default();
         let from = s.current_tab();
@@ -322,7 +324,6 @@ pub fn press(s: &mut App, uid: &str, tx: &mut Tx) {
         state_mut(s).selection.step(select::Event::Toggle(uid));
         return;
     }
-    tx.instant();
     clear_selection(s);
     open_tab(s, uid, tx);
 }
@@ -336,7 +337,8 @@ pub fn tab_drag(s: &mut App, uid: &str, index: usize, d: &mut Drag, tx: &mut Tx)
     let now = tx.clock();
     let live = s.kernel.slots.untracked(&LIVE);
     if d.phase == Phase::Down {
-        if live.cmd.get() || live.shift.get() {
+        let mods = tx.mods();
+        if live.cmd.get() || mods.cmd || live.shift.get() || mods.shift {
             // A ⌘- or ⇧-click picks on release; ignore drag moves and tear-out until up.
             drag::step(&mut state_mut(s).drag, drag::Event::Ignore);
             return;
@@ -348,6 +350,9 @@ pub fn tab_drag(s: &mut App, uid: &str, index: usize, d: &mut Drag, tx: &mut Tx)
         }
         let picked = state(s).selection.contains(uid);
         if !picked {
+            if !state(s).selection.is_empty() {
+                tx.instant();
+            }
             clear_selection(s);
             if !session_view::style::touch_controls() {
                 open_tab(s, uid, tx);
