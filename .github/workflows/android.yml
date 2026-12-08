@@ -22,6 +22,9 @@ jobs:
         with:
           targets: aarch64-linux-android
 
+      - name: Install Rust target
+        run: rustup target add aarch64-linux-android
+
       - uses: Swatinem/rust-cache@v2
         with:
           key: android-arm64
