@@ -97,13 +97,18 @@ fi
 
 HOST_DIR="${RUNE_ANDROID_HOST_DIR:-$ROOT/target/rune-android-host/$RUNE_PIN}"
 KOTLIN_SRC="$HOST_DIR/crates/rune/android/src/main/java/dev/rune"
-if [ ! -d "$KOTLIN_SRC" ]; then
+# A restored build cache can leave the directory behind without the sources; check for .kt files.
+if [ ! -d "$KOTLIN_SRC" ] || ! compgen -G "$KOTLIN_SRC/*.kt" >/dev/null; then
   echo "Fetching Rune $RUNE_PIN Android host..."
   rm -rf "$HOST_DIR"
   mkdir -p "$HOST_DIR"
   curl -fsSL "https://codeload.github.com/anomalyco/rune/tar.gz/$RUNE_PIN" \
     | tar xz -C "$HOST_DIR" --strip-components=1 \
         "rune-$RUNE_PIN/crates/rune/android/src/main/java"
+  if ! compgen -G "$KOTLIN_SRC/*.kt" >/dev/null; then
+    echo "Rune Android host sources are missing after the download" >&2
+    exit 1
+  fi
 fi
 
 echo "Building $PKG ($TARGET, $PROFILE)..."

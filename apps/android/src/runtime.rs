@@ -32,6 +32,9 @@ use std::time::{Duration, Instant};
 /// Local port for the bundled server. 127.0.0.1 only: nothing on the LAN can reach it.
 pub const PORT: u16 = 18888;
 pub const BASE_URL: &str = "http://127.0.0.1:18888";
+/// The guest path the project directory is bound to; the server runs inside the container, so
+/// sessions are created against this path, not the host one.
+pub const WORKSPACE: &str = "/workspace";
 
 const APK_BASE: &str = "assets/opencode/base.tar";
 const APK_BIN: &str = "assets/opencode/opencode-bin";
@@ -227,13 +230,52 @@ fn tail(path: &Path, limit: usize) -> String {
     String::from_utf8_lossy(&bytes[start..]).trim().to_owned()
 }
 
+/// The bundled server, with the password it was started with.
+pub fn server() -> Option<opencode_kit::client::Server> {
+    let password = password()?;
+    Some(opencode_kit::client::Server::new(BASE_URL).with_password(&password))
+}
+
+/// The password stored for the bundled server, if it has been booted already.
+pub fn password() -> Option<String> {
+    let data = data_dir()?;
+    let text = fs::read_to_string(data.join("files/opencode/server.pass")).ok()?;
+    let text = text.trim().to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+fn ensure_password(p: &Paths) -> Result<String, String> {
+    let path = p.root.join("server.pass");
+    if let Ok(text) = fs::read_to_string(&path) {
+        let text = text.trim().to_owned();
+        if !text.is_empty() {
+            return Ok(text);
+        }
+    }
+    let mut bytes = [0u8; 24];
+    File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .map_err(|e| format!("reading /dev/urandom: {e}"))?;
+    let password: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    fs::write(&path, &password).map_err(|e| format!("{}: {e}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(password)
+}
+
 fn port_open() -> bool {
     let addr: SocketAddr = ([127, 0, 0, 1], PORT).into();
     TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
 }
 
-fn http_ready() -> bool {
-    opencode_kit::client::Server::new(BASE_URL).get("/session").is_ok()
+fn http_ready(password: &str) -> bool {
+    opencode_kit::client::Server::new(BASE_URL)
+        .with_password(password)
+        .get("/api/session?limit=1")
+        .is_ok()
 }
 
 /// Kill a proot left behind by a previous app process (killed from adb, crashed, …). Its pid is
@@ -257,7 +299,7 @@ fn proot_state() -> &'static Mutex<Option<Child>> {
     CHILD.get_or_init(|| Mutex::new(None))
 }
 
-fn spawn_server(p: &Paths) -> Result<Child, String> {
+fn spawn_server(p: &Paths, password: &str) -> Result<Child, String> {
     let proot = p.lib_dir.join("libproot.so");
     let loader = p.lib_dir.join("libproot-loader.so");
     let loader32 = p.lib_dir.join("libproot-loader32.so");
@@ -284,6 +326,7 @@ fn spawn_server(p: &Paths) -> Result<Child, String> {
         .env("LD_LIBRARY_PATH", &p.proot_dir)
         .env("PROOT_LOADER", &loader)
         .env("PROOT_LOADER_32", &loader32)
+        .env("OPENCODE_SERVER_PASSWORD", password)
         .current_dir(&p.projects)
         .arg("-0")
         .arg("-r")
@@ -317,12 +360,13 @@ fn spawn_server(p: &Paths) -> Result<Child, String> {
 ///
 /// Reuses a server that is already running, so an app restart is instant.
 pub fn boot(mut report: impl FnMut(&str)) -> Result<(), String> {
-    if http_ready() {
+    let p = paths()?;
+    let password = ensure_password(&p)?;
+    if http_ready(&password) {
         report("Server already running");
         return Ok(());
     }
 
-    let p = paths()?;
     fs::create_dir_all(&p.root).map_err(|e| e.to_string())?;
     fs::create_dir_all(&p.home).map_err(|e| e.to_string())?;
     fs::create_dir_all(&p.projects).map_err(|e| e.to_string())?;
@@ -382,7 +426,7 @@ pub fn boot(mut report: impl FnMut(&str)) -> Result<(), String> {
     }
 
     report("Starting OpenCode…");
-    let child = spawn_server(&p)?;
+    let child = spawn_server(&p, &password)?;
     let pid = child.id();
     let _ = fs::write(p.root.join("server.pid"), pid.to_string());
     *proot_state().lock().unwrap() = Some(child);
@@ -400,7 +444,7 @@ pub fn boot(mut report: impl FnMut(&str)) -> Result<(), String> {
                 }
             }
         }
-        if port_open() && http_ready() {
+        if port_open() && http_ready(&password) {
             // Give the server one more moment so the first session fetch is not a 503.
             std::thread::sleep(Duration::from_millis(300));
             return Ok(());

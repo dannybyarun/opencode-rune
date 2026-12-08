@@ -26,12 +26,14 @@ and the app's own phone UI is small enough to own.
 | --- | --- |
 | `apps/android` cdylib + manifest | done |
 | Rune `android_main!`, safe area, keyboard insets | done |
-| Server field, connect, session list over real HTTP | done (phase 2) |
+| Session list over real HTTP | done (phase 2) |
 | Background fetch + wake via `AppHandle::update_if` | done |
-| Transcript timeline (`session-view`) | phase 3 |
-| Composer / send prompt / permissions | phase 3 |
+| Bundled OpenCode server (Alpine rootfs + proot) | done (phase 3a) |
+| Boot screen with progress, retry, log tail | done (phase 3a) |
+| Transcript timeline (`session-view`) | phase 3b |
+| Composer / send prompt / permissions | phase 3b |
+| Keep alive in background (foreground service) | phase 4 |
 | Polished phones UI, share, deep links, release signing | phase 4 |
-| Bundled OpenCode server | **no**: the app is a client |
 
 Every Rune API used was checked against Rune's source: `android_main!`, `App::new`/`init`/
 `handle`, `AppHandle::update_if`, `rune::task::spawn`, `text_input`, `TextEdit`, `El::on_press`,
@@ -55,20 +57,49 @@ different feature set compiles the crate twice and the linker rejects the duplic
 
 This machine cannot compile it (no `cargo`, 7.5 GB RAM), so CI/another machine is the build path.
 
-## Server
+## Bundled server (open the app, it just runs)
 
-The client needs a reachable OpenCode server:
+The app carries its own server: an Alpine arm64 rootfs plus the official
+`opencode-linux-arm64-musl` binary, started on `127.0.0.1:18888` through **proot**. No PC, no
+Termux, no URL to type.
 
-- `opencode serve` on a PC, then `http://<lan-ip>:4096`.
-- Or in Termux on the phone, `http://127.0.0.1:4096`.
-- Embedding the server is not planned: it is a Bun binary with no Android target, and a bundled
-  proot/rootfs is fragile and store-hostile.
+Why proot: an app targeting a modern SDK may not `exec` a binary from its data directory
+(SELinux `app_data_file`), and `opencode` is a Bun/musl binary that would not run on bionic
+anyway. proot is packaged as `libproot.so`, so the installer extracts it into
+`nativeLibraryDir` where execution is allowed; it then maps the guest binaries (only read
+permission needed) and fakes `/`, `/proc`, `/dev`.
 
-Password-protected servers: the client sends `Authorization`, same as the web page.
+`scripts/android-runtime.py` builds the two assets at CI time:
+
+- `assets/opencode/base.tar` — Alpine minirootfs + git + libcurl closure + gcompat (the glibc
+  shim the bundled pty module needs), ~32 MB.
+- `assets/opencode/opencode-bin` — the opencode binary, kept outside the tar so a version bump
+  only replaces that file, ~250 MB.
+- `assets/opencode/proot/` and `lib/arm64-v8a/libproot*.so` — proot, its loader and termux deps.
+
+On first launch `apps/android/src/runtime.rs` extracts the tar into `files/opencode/rootfs`
+(wiping it when the `base=` fingerprint changes), installs the binary, writes a resolver
+config, and spawns:
+
+```
+libproot.so -0 -r rootfs -b projects:/workspace -b home:/root
+            -b resolv.conf:/etc/resolv.conf -b /dev -b /proc -b /sys
+            -w /workspace --kill-on-exit /bin/sh -c
+  "LD_PRELOAD=/lib/libc.so.6:... opencode serve --port 18888 --hostname 127.0.0.1"
+```
+
+`files/opencode/` holds the container (`rootfs`), proot's libs, the guest `HOME` (`home/`, the
+config and auth keys), the project directory (`projects/` = guest `/workspace`), `server.log`
+and the extract fingerprints. `state`/`server.pid` let a restart reuse a running server or kill
+a proot orphaned by a crash.
+
+The APK is ~160 MB because the binary and rootfs ship inside it; that is the price of "open the
+app and it works" with no download step. Only `arm64-v8a` is supported.
 
 ## Constraints
 
-- Rune Android host: minSdk 26, `arm64-v8a`/`x86_64`.
+- Rune Android host: minSdk 26, `arm64-v8a`/`x86_64` (the bundled server is arm64 only).
+- `extractNativeLibs="true"` is required: proot must live in `nativeLibraryDir` to be executable.
 - No emulator in CI; the APK is verified by installing on a phone.
 - Desktop-only features (CEF browser pane, Office previews, updater, native terminal, dictation)
   are out of scope for the phone app.

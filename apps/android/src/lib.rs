@@ -44,18 +44,18 @@ impl Default for State {
     }
 }
 
-/// `GET /session`, flattened to `(id, title)`. Newer servers answer `{ "data": [...] }`; older
-/// ones the bare array.
-fn fetch_sessions(base: &str) -> Result<Vec<SessionRow>, String> {
-    let server = opencode_kit::client::Server::new(base);
-    let body = server.get("/session").map_err(|e| e.to_string())?;
-    let list = body.get("data").unwrap_or(&body).as_array().cloned().unwrap_or_default();
-    Ok(list
-        .iter()
-        .filter_map(|s| {
-            let id = s.get("id")?.as_str()?.to_owned();
-            let title = s.get("title").and_then(|t| t.as_str()).filter(|t| !t.is_empty()).unwrap_or("Untitled").to_owned();
-            Some((id, title))
+/// The server's session index (`parentID=null` keeps subagent sessions out), flattened to
+/// `(id, title)`. Same path Desktop's home list uses.
+fn fetch_sessions() -> Result<Vec<SessionRow>, String> {
+    let server = runtime::server().ok_or("the bundled server has no password yet")?;
+    let body = server
+        .get("/api/session?parentID=null&archived=false&order=desc&limit=50")
+        .map_err(|e| e.to_string())?;
+    Ok(opencode_kit::model::parse_sessions(&body)
+        .into_iter()
+        .map(|s| {
+            let title = if s.title.is_empty() { "Untitled".to_owned() } else { s.title };
+            (s.id, title)
         })
         .take(MAX_ROWS)
         .collect())
@@ -106,7 +106,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     page = page
         .child(text("Sessions").font(type_::TITLE).color(t.text))
         .child(text("On this device · 127.0.0.1:18888").font(type_::BODY).color(t.text_secondary))
-        .child(button(if s.busy { "Refreshing…" } else { "Refresh" }, dark, refresh));
+        .child(button(if s.busy { "Refreshing…" } else { "Refresh" }, dark, refresh))
+        .child(button("New session", dark, new_session));
 
     if s.busy {
         page = page.child(text("Loading…").font(type_::BODY).color(t.text_secondary));
@@ -180,6 +181,37 @@ fn start_boot(s: &mut State) {
     }
 }
 
+fn new_session(s: &mut State) {
+    if s.busy {
+        return;
+    }
+    let Some(handle) = s.handle.clone() else {
+        s.error = Some("The app is still starting; try again.".into());
+        return;
+    };
+    s.busy = true;
+    s.error = None;
+    let spawned = rune::task::spawn("android-new-session", move || {
+        let result = runtime::server()
+            .ok_or_else(|| "the bundled server has no password yet".to_owned())
+            .and_then(|server| {
+                server.create_session(runtime::WORKSPACE).map_err(|e| e.to_string())
+            });
+        handle.update_if(move |s: &mut State, _| {
+            s.busy = false;
+            match result {
+                Ok(info) => s.open = Some((info.id, info.title)),
+                Err(e) => s.error = Some(format!("Could not create a session: {e}")),
+            }
+            true
+        });
+    });
+    if spawned.is_err() {
+        s.busy = false;
+        s.error = Some("Could not start the network task.".into());
+    }
+}
+
 fn refresh(s: &mut State) {
     if s.busy {
         return;
@@ -191,7 +223,7 @@ fn refresh(s: &mut State) {
     s.busy = true;
     s.error = None;
     let spawned = rune::task::spawn("android-sessions", move || {
-        let result = fetch_sessions(runtime::BASE_URL);
+        let result = fetch_sessions();
         handle.update_if(move |s: &mut State, _| {
             s.busy = false;
             match result {
