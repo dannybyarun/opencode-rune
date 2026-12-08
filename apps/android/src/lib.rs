@@ -320,7 +320,11 @@ pub(crate) fn refresh_sessions(s: &mut State) {
     };
     s.busy = true;
     let spawned = rune::task::spawn("android-sessions", move || {
-        let result = fetch_sessions();
+        // A dead bundled server (reaped under memory pressure) is restarted once, then read.
+        let result = fetch_sessions().or_else(|e| {
+            runtime::ensure_running().map_err(|boot| format!("{e}; restart failed: {boot}"))?;
+            fetch_sessions()
+        });
         handle.update_if(move |s: &mut State, _| {
             s.busy = false;
             match result {
