@@ -136,8 +136,13 @@ elif [ "$ABI" != "arm64-v8a" ]; then
   echo "warning: no bundled server for $ABI; building the client only" >&2
 fi
 
-echo "Compiling Kotlin host (dev.rune)..."
-kotlinc -cp "$ANDROID_JAR" -jvm-target 11 -d "$OUT/classes.jar" "$KOTLIN_SRC"/*.kt
+echo "Compiling Kotlin host (dev.rune) and app services..."
+KOTLIN_APP_SRC="$ROOT/$APP_DIR/kotlin"
+KOTLIN_FILES=("$KOTLIN_SRC"/*.kt)
+if [ -d "$KOTLIN_APP_SRC" ]; then
+  while IFS= read -r f; do KOTLIN_FILES+=("$f"); done < <(find "$KOTLIN_APP_SRC" -name '*.kt' -print)
+fi
+kotlinc -cp "$ANDROID_JAR" -jvm-target 11 -d "$OUT/classes.jar" "${KOTLIN_FILES[@]}"
 
 KOTLINC_BIN="$(command -v kotlinc)"
 KOTLIN_HOME="$(cd "$(dirname "$KOTLINC_BIN")/.." && pwd)"

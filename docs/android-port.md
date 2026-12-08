@@ -38,6 +38,7 @@ and the app's own phone UI is small enough to own.
 | File and image attachments (SAF picker → inline prompt files) | done (phase 3e) |
 | Markdown pictures: workspace files via `/api/fs/read`, web images via `opencode-platform` | done (phase 3e) |
 | Android Back: closes a picker, else leaves the screen | done (phase 3e) |
+| Foreground service keeps the bundled server alive in the background | done (phase 3f) |
 | Keep alive in background (foreground service) | phase 4 |
 | Polished phones UI, share, deep links, release signing | phase 4 |
 
