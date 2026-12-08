@@ -17,18 +17,48 @@ use crate::icons;
 
 thread_local! {
     static PLUGIN: RefCell<Option<Rc<str>>> = const { RefCell::new(None) };
+    static METRIC_SCOPE: RefCell<Option<Rc<str>>> = const { RefCell::new(None) };
+}
+
+fn prop_session_id(props: &Data) -> Option<&str> {
+    let Data::Map(m) = props else { return None };
+    if let Some(Data::String(sid)) = m.get("sessionId") && !sid.is_empty() {
+        return Some(sid.as_str());
+    }
+    if let Some(Data::Map(inner)) = m.get("data")
+        && let Some(Data::String(sid)) = inner.get("sessionId")
+        && !sid.is_empty()
+    {
+        return Some(sid.as_str());
+    }
+    None
 }
 
 /// Runs `f` as plugin `plugin`'s render: nodes that act for their plugin (`ui.icon`, `ui.flyoutRow`,
 /// `ui.image`, `ui.video`) read it with [`rendering`].
 pub fn rendering_as<R>(plugin: &Rc<str>, f: impl FnOnce() -> R) -> R {
-    struct Restore(Option<Rc<str>>);
+    rendering_with_scope(plugin, plugin.clone(), f)
+}
+
+/// Like [`rendering_as`], also scoping stateful host primitives (`ui.metric` odometers) to the
+/// enclosing `surface` and any routed `sessionId` in `props` so tab switches never roll digits.
+pub fn rendering_surface<R>(plugin: &Rc<str>, surface: &str, props: &Data, f: impl FnOnce() -> R) -> R {
+    let scope: Rc<str> = match prop_session_id(props) {
+        Some(sid) if !surface.split(':').any(|seg| seg == sid) => Rc::from(format!("{plugin}:{surface}:{sid}")),
+        _ => Rc::from(format!("{plugin}:{surface}")),
+    };
+    rendering_with_scope(plugin, scope, f)
+}
+
+fn rendering_with_scope<R>(plugin: &Rc<str>, scope: Rc<str>, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<Rc<str>>, Option<Rc<str>>);
     impl Drop for Restore {
         fn drop(&mut self) {
             PLUGIN.set(self.0.take());
+            METRIC_SCOPE.set(self.1.take());
         }
     }
-    let _restore = Restore(PLUGIN.replace(Some(plugin.clone())));
+    let _restore = Restore(PLUGIN.replace(Some(plugin.clone())), METRIC_SCOPE.replace(Some(scope)));
     f()
 }
 
@@ -251,8 +281,12 @@ fn metric(a: &mut NodeArgs) -> Result<El, String> {
     if !animate {
         return Ok(text(words).font(font).color(color));
     }
-    let key = a.string("key").unwrap_or("metric").to_owned();
-    Ok(odometer::odometer_end(format!("js:{key}"), words, value, font, color))
+    let key = a.string("key").unwrap_or("metric");
+    let odo_key = METRIC_SCOPE.with_borrow(|scope| match scope.as_deref() {
+        Some(sc) => format!("js:{sc}:{key}"),
+        None => format!("js:{key}"),
+    });
+    Ok(odometer::odometer_end(odo_key, words, value, font, color))
 }
 
 fn keybind(a: &mut NodeArgs, catalog_chord: fn(&str) -> Option<Chord>) -> Result<El, String> {

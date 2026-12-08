@@ -724,7 +724,7 @@ pub fn pill_views(app: &App, p: &Pal, session: &str) -> Vec<El> {
                 let Some(cp) = c.composer_pills.get(idx) else { continue };
                 (cp.spec.id.clone(), cp.f("renderMenu").is_some(), cp.f("run").cloned())
             };
-            let anchor = format!("plugin-pill-{key}");
+            let anchor = format!("plugin-pill-{session}-{key}");
             let plugin = pl.half.id.clone();
             let open = plugins.overlay.pill_open(&plugin, &id);
             let inputs = ((p.theme, p.generation, p.dark), session_view::style::hover_none(), session, i, open, ver);
