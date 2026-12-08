@@ -30,8 +30,9 @@ and the app's own phone UI is small enough to own.
 | Background fetch + wake via `AppHandle::update_if` | done |
 | Bundled OpenCode server (Alpine rootfs + proot) | done (phase 3a) |
 | Boot screen with progress, retry, log tail | done (phase 3a) |
-| Transcript timeline (`session-view`) | phase 3b |
-| Composer / send prompt / permissions | phase 3b |
+| Transcript timeline (`session-view`, same widgets as desktop) | done (phase 3b) |
+| Composer, send, stop/steer, permissions and question docks | done (phase 3b) |
+| Auto-refresh while a turn streams (0.6 s), slower when idle | done (phase 3b) |
 | Keep alive in background (foreground service) | phase 4 |
 | Polished phones UI, share, deep links, release signing | phase 4 |
 
@@ -76,6 +77,14 @@ permission needed) and fakes `/`, `/proc`, `/dev`.
 - `assets/opencode/opencode-bin` — the opencode binary, kept outside the tar so a version bump
   only replaces that file, ~250 MB.
 - `assets/opencode/proot/` and `lib/arm64-v8a/libproot*.so` — proot, its loader and termux deps.
+
+The session screen is `apps/android/src/session.rs`: it implements the same
+`session_view::TimelineHost`, `ComposerHost` and `DockHost` traits the desktop app implements, so
+the phone draws the identical timeline rows, Markdown, tool cards, composer, permission cards and
+question forms. A worker thread re-reads
+`/api/session/:id/message` and the session's pending requests, and hands each change to the UI
+thread (prompts are sent with their client id, so the optimistic bubble is replaced rather than
+duplicated).
 
 On first launch `apps/android/src/runtime.rs` extracts the tar into `files/opencode/rootfs`
 (wiping it when the `base=` fingerprint changes), installs the binary, writes a resolver

@@ -4,29 +4,60 @@
 //! binary, see `runtime.rs`), boots it on 127.0.0.1 in the background, and talks to it over HTTP
 //! with `opencode-kit` — the same client the desktop app uses. No PC, no Termux, no URL to type.
 //!
-//! Phase 3 (next): the `session-view` transcript and composer. The session screen still shows the
-//! selected id.
+//! The session screen (`session.rs`) embeds the same `session-view` timeline, composer and
+//! permission/question docks the desktop app draws.
 
 #![forbid(unsafe_code)]
 
 mod runtime;
+mod session;
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use rune::tok::{self, type_};
-use rune::{App, AppHandle, AppSpec, Cx, El, col, el, text};
+use rune::{App, AppHandle, AppSpec, Cx, El, TextEdit, col, el, row, text};
+use rune_knobs::Knobs;
+use session_view::ViewState;
 
-const MAX_ROWS: usize = 12;
+const MAX_ROWS: usize = 50;
 
-type SessionRow = (String, String); // (id, title)
+pub(crate) type SessionRow = (String, String); // (id, title)
 
-struct State {
-    handle: Option<AppHandle<State>>,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Screen {
+    List,
+    Session { id: String, title: String },
+}
+
+pub struct State {
+    pub(crate) handle: Option<AppHandle<State>>,
     booting: bool,
     ready: bool,
     status: String,
     error: Option<String>,
     busy: bool,
-    sessions: Vec<SessionRow>,
-    open: Option<SessionRow>,
+    pub(crate) sessions: Vec<SessionRow>,
+    pub(crate) screen: Screen,
+    /// Live transcripts, one per visited session (kept when going back to the list).
+    pub(crate) transcripts: HashMap<String, opencode_kit::model::Transcript>,
+    /// Prompts sent from this phone that the server hasn't echoed yet.
+    pub(crate) local: HashMap<String, Vec<opencode_kit::model::Message>>,
+    /// Permission requests and forms waiting on the open session.
+    pub(crate) pending: Vec<opencode_kit::model::Pending>,
+    pub(crate) load_errors: HashMap<String, String>,
+    pub(crate) view: ViewState,
+    pub(crate) knobs: Knobs,
+    pub(crate) edit: TextEdit,
+    pub(crate) dock: session_view::dock::Dock,
+    pub(crate) clock: f64,
+    pub(crate) now_ms: i64,
+    pub(crate) width: f32,
+    pub(crate) width_dirty: bool,
+    pub(crate) poll: Option<Arc<AtomicBool>>,
+    pub(crate) send_error: Option<String>,
+    pub(crate) replying: HashSet<String>,
 }
 
 impl Default for State {
@@ -39,7 +70,22 @@ impl Default for State {
             error: None,
             busy: false,
             sessions: Vec::new(),
-            open: None,
+            screen: Screen::List,
+            transcripts: HashMap::new(),
+            local: HashMap::new(),
+            pending: Vec::new(),
+            load_errors: HashMap::new(),
+            view: ViewState::default(),
+            knobs: Knobs::default(),
+            edit: TextEdit::new(""),
+            dock: session_view::dock::Dock::default(),
+            clock: 0.0,
+            now_ms: session::now_ms(),
+            width: 360.0,
+            width_dirty: false,
+            poll: None,
+            send_error: None,
+            replying: HashSet::new(),
         }
     }
 }
@@ -54,7 +100,11 @@ fn fetch_sessions() -> Result<Vec<SessionRow>, String> {
     Ok(opencode_kit::model::parse_sessions(&body)
         .into_iter()
         .map(|s| {
-            let title = if s.title.is_empty() { "Untitled".to_owned() } else { s.title };
+            let title = if s.title.is_empty() {
+                "Untitled".to_owned()
+            } else {
+                s.title
+            };
             (s.id, title)
         })
         .take(MAX_ROWS)
@@ -62,73 +112,95 @@ fn fetch_sessions() -> Result<Vec<SessionRow>, String> {
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
+    if !s.ready {
+        return boot_page(s, cx);
+    }
+    match &s.screen {
+        Screen::Session { .. } => session::page(s, cx),
+        Screen::List => list_page(s, cx),
+    }
+}
+
+fn boot_page(s: &State, cx: &mut Cx<State>) -> El {
     let dark = cx.system_dark();
     let t = tok::theme(dark);
     let [top, right, bottom, left] = cx.safe_area();
-    let bottom_pad = bottom.max(cx.keyboard_inset());
-
     let mut page = col()
         .w_full()
         .h_full()
         .pt(20.0 + top)
         .pr(18.0 + right)
-        .pb(20.0 + bottom_pad)
+        .pb(20.0 + bottom.max(cx.keyboard_inset()))
         .pl(18.0 + left)
         .gap(12.0)
-        .fill(t.bg);
-
-    if !s.ready {
+        .fill(t.bg)
+        .child(text("OpenCode").font(type_::TITLE).color(t.text))
+        .child(
+            text("Runs on this phone — no server to set up.")
+                .font(type_::BODY)
+                .color(t.text_secondary),
+        )
+        .child(text(s.status.clone()).font(type_::BODY).color(t.text));
+    if let Some(err) = &s.error {
         page = page
-            .child(text("OpenCode").font(type_::TITLE).color(t.text))
-            .child(text("Runs on this phone — no server to set up.").font(type_::BODY).color(t.text_secondary))
-            .child(text(s.status.clone()).font(type_::BODY).color(t.text));
-        if let Some(err) = &s.error {
-            page = page
-                .child(text(err.clone()).font(type_::BODY).color(t.text_secondary))
-                .child(button("Try again", dark, |s: &mut State| start_boot(s)));
-        }
-        return page;
+            .child(text(err.clone()).font(type_::BODY).color(t.text_secondary))
+            .child(button("Try again", dark, |s: &mut State| start_boot(s)));
     }
+    page
+}
 
-    if let Some((id, title)) = &s.open {
-        page = page
-            .child(text(title.clone()).font(type_::TITLE).color(t.text))
-            .child(text(format!("Session {id}")).font(type_::BODY).color(t.text_secondary))
-            .child(
-                text("Transcript and composer land in phase 3; the bundled server and the session list work now.")
-                    .font(type_::BODY)
-                    .color(t.text_secondary),
-            )
-            .child(button("Sessions", dark, |s: &mut State| s.open = None));
-        return page;
-    }
-
-    page = page
+fn list_page(s: &State, cx: &mut Cx<State>) -> El {
+    let dark = cx.system_dark();
+    let t = tok::theme(dark);
+    let [top, right, bottom, left] = cx.safe_area();
+    let mut page = col()
+        .w_full()
+        .h_full()
+        .pt(20.0 + top)
+        .pr(18.0 + right)
+        .pb(20.0 + bottom.max(cx.keyboard_inset()))
+        .pl(18.0 + left)
+        .gap(12.0)
+        .fill(t.bg)
         .child(text("Sessions").font(type_::TITLE).color(t.text))
-        .child(text("On this device · 127.0.0.1:18888").font(type_::BODY).color(t.text_secondary))
-        .child(button(if s.busy { "Refreshing…" } else { "Refresh" }, dark, refresh))
-        .child(button("New session", dark, new_session));
+        .child(
+            text("On this device · 127.0.0.1:18888")
+                .font(type_::BODY)
+                .color(t.text_secondary),
+        )
+        .child(
+            row()
+                .gap(8.0)
+                .child(button(
+                    if s.busy { "Refreshing…" } else { "Refresh" },
+                    dark,
+                    refresh,
+                ))
+                .child(button("New session", dark, new_session)),
+        );
 
-    if s.busy {
+    if s.busy && s.sessions.is_empty() {
         page = page.child(text("Loading…").font(type_::BODY).color(t.text_secondary));
     } else if let Some(err) = &s.error {
         page = page
             .child(text(err.clone()).font(type_::BODY).color(t.text))
             .child(button("Try again", dark, refresh));
     } else if s.sessions.is_empty() {
-        page = page.child(text("No sessions yet.").font(type_::BODY).color(t.text_secondary));
-    } else {
-        for (id, title) in s.sessions.clone() {
-            let pressed = (id.clone(), title.clone());
-            let row = el()
-                .w_full()
-                .padding(12.0)
-                .radius(10.0)
-                .fill(t.card)
-                .on_press(move |s: &mut State| s.open = Some(pressed.clone()))
-                .child(text(title).font(type_::BODY).color(t.text));
-            page = page.child(row);
-        }
+        page = page.child(
+            text("No sessions yet. Start one with New session.")
+                .font(type_::BODY)
+                .color(t.text_secondary),
+        );
+    }
+    for (id, title) in s.sessions.clone() {
+        let row = el()
+            .w_full()
+            .padding(14.0)
+            .radius(10.0)
+            .fill(t.card)
+            .on_press(move |s: &mut State| session::open(s, id.clone(), title.clone()))
+            .child(text(title).font(type_::BODY).color(t.text));
+        page = page.child(row);
     }
     page
 }
@@ -195,12 +267,22 @@ fn new_session(s: &mut State) {
         let result = runtime::server()
             .ok_or_else(|| "the bundled server has no password yet".to_owned())
             .and_then(|server| {
-                server.create_session(runtime::WORKSPACE).map_err(|e| e.to_string())
+                server
+                    .create_session(runtime::WORKSPACE)
+                    .map_err(|e| e.to_string())
             });
         handle.update_if(move |s: &mut State, _| {
             s.busy = false;
             match result {
-                Ok(info) => s.open = Some((info.id, info.title)),
+                Ok(info) => {
+                    let title = if info.title.trim().is_empty() {
+                        "New session".to_owned()
+                    } else {
+                        info.title.clone()
+                    };
+                    session::open(s, info.id, title);
+                    refresh_sessions(s);
+                }
                 Err(e) => s.error = Some(format!("Could not create a session: {e}")),
             }
             true
@@ -212,7 +294,7 @@ fn new_session(s: &mut State) {
     }
 }
 
-fn refresh(s: &mut State) {
+pub(crate) fn refresh_sessions(s: &mut State) {
     if s.busy {
         return;
     }
@@ -221,7 +303,6 @@ fn refresh(s: &mut State) {
         return;
     };
     s.busy = true;
-    s.error = None;
     let spawned = rune::task::spawn("android-sessions", move || {
         let result = fetch_sessions();
         handle.update_if(move |s: &mut State, _| {
@@ -242,6 +323,11 @@ fn refresh(s: &mut State) {
     }
 }
 
+fn refresh(s: &mut State) {
+    s.error = None;
+    refresh_sessions(s);
+}
+
 fn button(label: &'static str, dark: bool, on_press: impl Fn(&mut State) + 'static) -> El {
     let t = tok::theme(dark);
     el()
@@ -258,10 +344,18 @@ fn button(label: &'static str, dark: bool, on_press: impl Fn(&mut State) + 'stat
 
 pub fn start() {
     let spec = AppSpec::new("OpenCode", (360.0, 800.0), State::default, view);
+    let spec = AppSpec {
+        setup: Some(session::setup),
+        poll: Some(session::poll),
+        ..spec
+    };
     let app = App::new(spec);
     let handle = app.handle();
     app.init(move || {
-        let mut state = State { handle: Some(handle), ..State::default() };
+        let mut state = State {
+            handle: Some(handle),
+            ..State::default()
+        };
         start_boot(&mut state);
         state
     })
