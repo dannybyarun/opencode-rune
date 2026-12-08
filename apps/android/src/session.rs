@@ -231,14 +231,14 @@ pub(crate) fn retry(s: &mut State, id: String) {
 fn session_id(s: &State) -> Option<&str> {
     match &s.screen {
         Screen::Session { id, .. } => Some(id),
-        Screen::List => None,
+        _ => None,
     }
 }
 
 fn session_title(s: &State) -> Option<&str> {
     match &s.screen {
         Screen::Session { title, .. } => Some(title),
-        Screen::List => None,
+        _ => None,
     }
 }
 
@@ -614,7 +614,7 @@ fn header(s: &State, p: &session_view::palette::Pal, title: &str) -> El {
 pub(crate) fn page(s: &State, cx: &mut Cx<State>) -> El {
     let (id, title) = match &s.screen {
         Screen::Session { id, title } => (id.as_str(), title.as_str()),
-        Screen::List => return el(),
+        _ => return el(),
     };
     let dark = cx.system_dark();
     let t = tok::theme(dark);

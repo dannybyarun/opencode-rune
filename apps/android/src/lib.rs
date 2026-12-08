@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+mod providers;
 mod runtime;
 mod session;
 
@@ -29,6 +30,8 @@ pub(crate) use opencode_kit::model::SessionInfo;
 pub(crate) enum Screen {
     List,
     Session { id: String, title: String },
+    Providers,
+    Connect { id: String, name: String },
 }
 
 pub struct State {
@@ -60,6 +63,8 @@ pub struct State {
     pub(crate) replying: HashSet<String>,
     /// The composer's agent/model pickers (providers, models, agents from the bundled server).
     pub(crate) pickers: session_view::pickers::Pickers,
+    /// Provider integrations, for the Connect screen.
+    pub(crate) providers: Vec<providers::ProviderRow>,
 }
 
 impl Default for State {
@@ -89,6 +94,7 @@ impl Default for State {
             send_error: None,
             replying: HashSet::new(),
             pickers: session_view::pickers::Pickers::default(),
+            providers: Vec::new(),
         }
     }
 }
@@ -112,6 +118,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     match &s.screen {
         Screen::Session { .. } => session::page(s, cx),
+        Screen::Providers | Screen::Connect { .. } => providers::page(s, cx),
         Screen::List => list_page(s, cx),
     }
 }
@@ -171,7 +178,8 @@ fn list_page(s: &State, cx: &mut Cx<State>) -> El {
                     dark,
                     refresh,
                 ))
-                .child(button("New session", dark, new_session)),
+                .child(button("New session", dark, new_session))
+                .child(button("Providers", dark, providers::load)),
         );
 
     if s.busy && s.sessions.is_empty() {
@@ -187,6 +195,13 @@ fn list_page(s: &State, cx: &mut Cx<State>) -> El {
                 .color(t.text_secondary),
         );
     }
+    let mut rows = col()
+        .key("session-rows")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(8.0)
+        .scroll(rune::ScrollSpec { stick_bottom: false });
     for info in s.sessions.clone() {
         let title = if info.title.is_empty() { "Untitled".to_owned() } else { info.title };
         let row_title = title.clone();
@@ -197,9 +212,9 @@ fn list_page(s: &State, cx: &mut Cx<State>) -> El {
             .fill(t.card)
             .on_press(move |s: &mut State| session::open(s, info.id.clone(), row_title.clone()))
             .child(text(title).font(type_::BODY).color(t.text));
-        page = page.child(row);
+        rows = rows.child(row);
     }
-    page
+    page.child(rows)
 }
 
 /// The bundled server is already running from an earlier app process: reuse it.
