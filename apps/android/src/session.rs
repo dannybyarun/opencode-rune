@@ -240,7 +240,7 @@ fn start_rename(s: &mut State) {
     };
     s.delete_confirm = None;
     s.send_error = None;
-    s.edit = TextEdit::new(title);
+    s.edit = TextEdit::new(title.as_str());
     s.screen = Screen::Rename { id };
 }
 
