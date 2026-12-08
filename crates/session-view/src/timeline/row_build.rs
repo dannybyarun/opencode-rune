@@ -238,7 +238,7 @@ impl RowSpec {
                                 let range = *start + first.entry as usize..*start + last.entry as usize + 1;
                                 let open = s.expanded().contains(&self.key);
                                 let shutting = !open && crate::disclosure::is_shutting(s, &self.key);
-                                let tile_ver = group_hash::events_tile_stamp(s, &t.session, at, &t.messages[*start..range.end], script_diffs);
+                                let tile_ver = group_hash::events_tile_stamp(s, at, &t.messages[*start..range.end], script_diffs);
                                 let ver = (
                                     turn_cx,
                                     group_hash::of(s, t, range.clone(), true, &detail, script_diffs, flatten_cm),

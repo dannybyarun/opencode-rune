@@ -227,20 +227,17 @@ fn state_ink(p: &Pal, m: Mark) -> Color {
     }
 }
 
-fn is_shell_running<S: TimelineHost>(s: &S, session_live: bool, e: &Event) -> bool {
+fn is_shell_running<S: TimelineHost>(s: &S, e: &Event) -> bool {
     e.verb == Verb::Started
-        && match e.shell.as_deref() {
-            Some(id) => s.shell_running(id),
-            None => session_live,
-        }
+        && (e.running || e.shell.as_deref().is_some_and(|id| s.shell_running(id)))
 }
 
-fn shell_tile_state<S: TimelineHost>(s: &S, p: &Pal, e: &Event, session_live: bool) -> (TileState, Option<(&'static str, Color)>) {
+fn shell_tile_state<S: TimelineHost>(s: &S, p: &Pal, e: &Event) -> (TileState, Option<(&'static str, Color)>) {
     if e.failed {
         (TileState::Failed, Some((opencode_i18n::t!("ui.toolErrorCard.failed"), p.danger)))
     } else if e.verb == Verb::Stopped {
         (TileState::Done, Some((opencode_i18n::t!("ui.timeline.event.stopped"), p.muted)))
-    } else if is_shell_running(s, session_live, e) {
+    } else if is_shell_running(s, e) {
         (TileState::Running, None)
     } else if e.verb == Verb::Started {
         (TileState::Idle, None)
@@ -264,13 +261,13 @@ fn view_tiles<S: TimelineHost>(
     if buckets.is_empty() {
         return col();
     }
+    let _ = session;
     let frame = tiles::frame_of(s.knobs());
-    let live = s.is_session_live(session);
     if let [e] = events
         && e.kind == events::Kind::Shell
         && let Some(command) = &e.title
     {
-        let (st, word) = shell_tile_state(s, p, e, live);
+        let (st, word) = shell_tile_state(s, p, e);
         let slot_el = tiles::slot(p, frame, TileKind::Shell, st, 28.0, s.reduced_motion());
         let shell = opencode_i18n::t!("ui.tool.shell");
         let verb = events::verb_word(e.verb);
@@ -302,7 +299,7 @@ fn view_tiles<S: TimelineHost>(
     }
     let st = if failed > 0 {
         TileState::Failed
-    } else if events.iter().any(|e| is_shell_running(s, live, e)) {
+    } else if events.iter().any(|e| is_shell_running(s, e)) {
         TileState::Running
     } else if buckets.iter().all(|b| b.verb == Verb::Started) {
         TileState::Idle

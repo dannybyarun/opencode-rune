@@ -146,7 +146,7 @@ fn face(p: &Pal, frame: TileFrame, kind: TileKind, state: TileState) -> El {
             let t = t.fill(tint_ink(p));
             if p.forced { t.border(1.0, p.border) } else { t }
         }
-        TileFrame::Border => t.border(1.0, ring_ink(p)),
+        TileFrame::Border => t.border(1.0, if p.forced { p.border } else { ring_ink(p) }),
     };
     t.child(icon(glyph_of(kind), GLYPH).key("glyph").color(ink))
 }

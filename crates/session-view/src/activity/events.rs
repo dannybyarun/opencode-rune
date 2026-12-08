@@ -27,6 +27,8 @@ pub struct Event {
     pub verb: Verb,
     pub kind: Kind,
     pub failed: bool,
+    /// True while the originating tool call itself is still executing (`ToolStatus::Running`).
+    pub running: bool,
     /// What opening the row lists: a subagent's task or a shell's command.
     pub title: Option<String>,
     pub agent: Option<String>,
@@ -49,10 +51,12 @@ pub fn tool_event(name: &str, title: &str, status: &ToolStatus, input: &Value, m
     }
     let subagent = kind == Kind::Subagent;
     let follow_up = subagent && text(&input["sessionID"]).is_some();
+    let running = *status == ToolStatus::Running;
     let item = |verb, failed| Event {
         verb,
         kind,
         failed,
+        running,
         title: text(if subagent { &input["description"] } else { &input["command"] }).or_else(|| (subagent && !title.is_empty()).then(|| title.to_owned())),
         agent: if subagent { text(&input["agent"]).or_else(|| text(&input["subagent_type"])) } else { None },
         session: if subagent { opencode_kit::model::subagent_session(input, metadata).map(str::to_owned) } else { None },
@@ -88,6 +92,7 @@ pub fn notice_event(n: &Notice) -> Option<Event> {
         verb,
         kind: if f.subagent { Kind::Subagent } else { Kind::Shell },
         failed,
+        running: false,
         title: f.data.clone().filter(|t| !t.is_empty()),
         agent: f.agent.clone(),
         session: f.child.clone(),
