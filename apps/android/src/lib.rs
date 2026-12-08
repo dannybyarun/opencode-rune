@@ -69,6 +69,8 @@ pub struct State {
     pub(crate) attachments: Vec<opencode_kit::model::Attachment>,
     /// When the list last read the session index, for its slow background refresh.
     pub(crate) list_refreshed: i64,
+    /// A session whose Delete was tapped once; the next tap confirms.
+    pub(crate) delete_confirm: Option<String>,
 }
 
 impl Default for State {
@@ -101,6 +103,7 @@ impl Default for State {
             providers: Vec::new(),
             attachments: Vec::new(),
             list_refreshed: 0,
+            delete_confirm: None,
         }
     }
 }

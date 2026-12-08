@@ -114,6 +114,7 @@ pub(crate) fn open(s: &mut State, id: String, title: String) {
         title,
     };
     s.send_error = None;
+    s.delete_confirm = None;
     s.edit = TextEdit::new("");
     s.attachments.clear();
     s.pending.clear();
@@ -229,6 +230,43 @@ fn apply(s: &mut State, session: &str, raw: serde_json::Value, pending: Vec<Pend
     if session_id(s) == Some(session) {
         s.pending = pending;
         session_view::dock::permission::sync(s);
+    }
+}
+
+/// The header's Delete: asks on the first tap, deletes the session on the second.
+fn delete_press(s: &mut State) {
+    let Some(id) = session_id(s).map(str::to_owned) else {
+        return;
+    };
+    if s.delete_confirm.as_deref() != Some(id.as_str()) {
+        s.delete_confirm = Some(id);
+        return;
+    }
+    s.delete_confirm = None;
+    let Some(handle) = s.handle.clone() else {
+        return;
+    };
+    s.send_error = None;
+    let spawned = rune::task::spawn("android-delete", move || {
+        let result = server().and_then(|server| {
+            server.delete_session(&id).map_err(|e| e.to_string())
+        });
+        handle.update_if(move |s: &mut State, _tx| {
+            match &result {
+                Ok(()) => {
+                    s.sessions.retain(|info| info.id != id);
+                    s.transcripts.remove(&id);
+                    s.local.remove(&id);
+                    s.load_errors.remove(&id);
+                    close(s);
+                }
+                Err(e) => s.send_error = Some(format!("Could not delete the session: {e}")),
+            }
+            true
+        });
+    });
+    if spawned.is_err() {
+        s.send_error = Some("Could not start the delete task.".into());
     }
 }
 
@@ -790,6 +828,21 @@ fn header(s: &State, p: &session_view::palette::Pal, title: &str) -> El {
                 .truncate()
                 .grow(1.0),
         );
+    // Two taps: the first asks, the second deletes. Desktop asks in a dialog.
+    let confirming = s.delete_confirm.as_deref() == session_id(s);
+    let label = if confirming { "Delete?" } else { "Delete" };
+    bar = bar.child(
+        el()
+            .role("button")
+            .label(label)
+            .focusable(true)
+            .h(36.0)
+            .px(10.0)
+            .radius(8.0)
+            .fill(p.layer1)
+            .on_press(delete_press)
+            .child(text(label).font(type_::BODY).color(if confirming { p.danger } else { p.text })),
+    );
     if let Some(err) = &s.send_error {
         bar = bar.child(text(err.clone()).font(CAPTION).color(p.danger).truncate());
     }
