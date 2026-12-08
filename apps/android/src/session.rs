@@ -565,7 +565,10 @@ impl ComposerHost for State {
             .retain(|a| session_view::images::identity(a) != identity);
     }
     fn composer_toolbar_items(&self, p: &session_view::palette::Pal, _scope: &str, _queues: bool) -> Vec<El> {
-        session_view::pickers::view::triggers(self, p)
+        // The `+` (system picker) beside the agent and model triggers.
+        let mut out = vec![session_view::composer::attach_button::<State>(p)];
+        out.extend(session_view::pickers::view::triggers(self, p));
+        out
     }
 }
 
