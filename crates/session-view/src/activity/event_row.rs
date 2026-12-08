@@ -4,15 +4,9 @@
 //! its agent, and its task, which opens its session. Marks only (t1582): each status is a bare
 //! glyph whose word is its tooltip and accessible name, with no chip around it.
 
-use std::cell::RefCell;
-use std::collections::HashSet;
-
 use opencode_ui::inline::InlineSwap;
 use opencode_ui::roll::SLIDE;
-use rune::{
-    Color, Edge, Effect, El, Icon, Reveal, Spring, SpringPair, Transition, Tx, col, el, icon, row,
-    text,
-};
+use rune::{Color, El, Icon, Spring, Transition, Tx, col, el, icon, row, text};
 
 use super::events::{self, Event, Verb};
 use crate::TimelineHost;
@@ -20,28 +14,9 @@ use crate::focus::FocusExt;
 use crate::palette::Pal;
 use crate::style::{INSTANT, ROW_GAP, TOOL_CODE, UI, UI_MED, arrow, readable};
 
-const TAIL_FEATHER: f32 = 16.0;
 const GLYPH_IN: f32 = 0.12;
 const GLYPH_OUT: f32 = 0.07;
 const WORD_IN: f32 = 0.14;
-
-thread_local! {
-    /// Event rows already painted once, so initial mount lands existing buckets at rest while
-    /// newly arriving trailing buckets unroll smoothly on live updates.
-    static SEEN_EVENT_ROWS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
-}
-
-fn leading_wipe() -> Transition {
-    let wipe = Effect {
-        opacity: 0.0,
-        opacity_window: (0.0, 0.28),
-        reveal: Some(Reveal { edge: Edge::Leading, feather: TAIL_FEATHER }),
-        ..Effect::IDENTITY
-    };
-    Transition { insertion: wipe, removal: wipe, ..Transition::identity() }
-        .springs(SpringPair::new(SLIDE, SLIDE))
-        .hold_layout()
-}
 
 fn counted_detail(odo_key: String, phrase: &str, count: usize, color: Color, animate: bool) -> El {
     let digits = count.to_string();
@@ -75,11 +50,12 @@ fn counted_detail(odo_key: String, phrase: &str, count: usize, color: Color, ani
             }
         })
     };
-    let mut r = row().key("detail").center_y().shrink().min_w(0.0);
-    if animate {
-        r = r.motion(SLIDE).animated_changes();
-    }
-    r.children(part_el("pre", before))
+    row()
+        .key("detail")
+        .center_y()
+        .shrink()
+        .min_w(0.0)
+        .children(part_el("pre", before))
         .child(num)
         .children(part_el("post", after))
 }
@@ -103,23 +79,8 @@ pub fn view<S: TimelineHost>(
         return col();
     }
     let animate = s.smooth_timeline() && !s.reduced_motion();
-    let seen_before = animate && SEEN_EVENT_ROWS.with(|g| {
-        let mut set = g.borrow_mut();
-        let scoped = format!("{session}\0{key}");
-        if set.contains(&scoped) {
-            return true;
-        }
-        if set.len() > 1024 {
-            set.clear();
-        }
-        set.insert(scoped);
-        false
-    });
     let items: Vec<&Event> = events.iter().filter(|e| e.title.is_some()).collect();
     let mut words = row().key("words").gap(6.0).center_y().shrink().min_w(0.0);
-    if animate {
-        words = words.animate_layout().animated_changes().motion(SLIDE);
-    }
     let mut label = Vec::new();
     for (k, b) in buckets.iter().enumerate() {
         let detail = opencode_i18n::plural!("ui.timeline.event.shells", b.count);
@@ -135,9 +96,6 @@ pub fn view<S: TimelineHost>(
             .center_y()
             .shrink()
             .min_w(0.0);
-        if animate {
-            bucket = bucket.animate_layout().animated_changes().motion(SLIDE);
-        }
         if k > 0 {
             bucket = bucket.child(text("\u{00b7}").key("sep").font(UI).color(p.muted));
         }
@@ -151,9 +109,6 @@ pub fn view<S: TimelineHost>(
                 .child(mark_with(p, m, verb, animate))
                 .child(counted_detail(odo_key, &detail, b.count, p.text, animate)),
         );
-        if seen_before && animate && k > 0 {
-            bucket = bucket.transition(leading_wipe());
-        }
         words = words.child(bucket);
     }
     // Failures keep their count in words, in the danger colour; where every one failed it says
@@ -171,22 +126,18 @@ pub fn view<S: TimelineHost>(
         } else {
             counted_detail(format!("odo-ev-{session}-{key}-failed"), &words_failed, failed, p.danger, animate)
         };
-        let mut failed_row = row()
+        let failed_row = row()
             .key("failed")
             .gap(5.0)
             .ml(4.0)
             .center_y()
             .child(mark_with(p, Mark::Failed, opencode_i18n::t!("ui.toolErrorCard.failed"), animate))
             .child(count_el);
-        if animate {
-            failed_row = failed_row.animate_layout().animated_changes().motion(SLIDE);
-            if seen_before {
-                failed_row = failed_row.transition(leading_wipe());
-            }
-        }
         words = words.child(failed_row);
     }
-    // `self_start`: its hover fill hugs its words rather than the timeline's width.
+    // `self_start`: its hover fill hugs its words rather than the timeline's width. One outer
+    // `animate_layout` layer propagates `RowLayout::Horizontal`, `SLIDE`, and `quiet_row` mount
+    // suppression down the trigger subtree without replay on mount or virtual recycling.
     let mut trigger = row().key("trigger").h(28.0).gap(4.0).center_y().self_start().shrink().min_w(0.0).child(words);
     if animate {
         trigger = trigger.animate_layout().animated_changes().motion(SLIDE);
@@ -298,7 +249,7 @@ fn mark_with(p: &Pal, m: Mark, word: &str, animate: bool) -> El {
         .label(word.to_owned())
         .help(word.to_owned());
     if animate {
-        box_el.animate_layout().child(
+        box_el.child(
             icon(glyph, GLYPH)
                 .key(glyph.name)
                 .absolute(0.0, 0.0)
@@ -402,11 +353,7 @@ pub fn subagent<S: TimelineHost>(s: &S, p: &Pal, session: &str, e: &Event) -> El
         .child(el().key("bar").size(3.0, 10.0).radius(1.5).fill(ink))
         .child(word);
     if animate {
-        badge = badge
-            .animate_layout()
-            .animated_changes()
-            .motion(SLIDE)
-            .child_exit(Transition { pop_layout: true, ..Transition::opacity() });
+        badge = badge.child_exit(Transition { pop_layout: true, ..Transition::opacity() });
     }
     let shown_title = crate::tools::plain::one_line(&title);
     let mut line = row().key("subagent").h(28.0).gap(8.0).center_y().shrink().min_w(0.0).label(said);

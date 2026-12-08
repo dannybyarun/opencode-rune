@@ -102,6 +102,8 @@ pub struct Done {
     /// snapshotted before later events in the same `peer::heard` batch mutate `self.running`.
     pub running_child: bool,
     pub inbox: bool,
+    /// A waiting background notice or queued compaction entered, updated, or left the inbox.
+    pub inbox_notice: bool,
     /// The delivered item occupied the queue, not a Pending row in the transcript.
     pub queued_delivery: bool,
     /// The delivered item was a Pending steer under the run's tail.
@@ -198,11 +200,10 @@ impl App {
             let item = &e.data["item"];
             let queue_open = e.done.inbox && !e.done.transcript && ((ty == "session.inbox.enqueued" && item["type"] == "user" && item["delivery"] == "queue") || (ty == "session.inbox.delivery.changed" && e.data["delivery"] == "queue"));
             let steer_open = e.done.inbox && !e.done.transcript && ((ty == "session.inbox.enqueued" && item["type"] == "user" && item["delivery"] == "steer") || (ty == "session.inbox.delivery.changed" && e.data["delivery"] == "steer"));
-            let inbox_notice = e.done.inbox && matches!(ty, "session.inbox.enqueued" | "session.inbox.delivered" | "session.inbox.cancelled");
             let animate = smooth
                 && (queue_open
                     || steer_open
-                    || inbox_notice
+                    || e.done.inbox_notice
                     || e.done.queued_delivery
                     // A delivered steer's Pending fades as its prompt lands.
                     || e.done.steer_delivery
@@ -302,11 +303,18 @@ impl App {
         let running_child = ty == "session.execution.succeeded" && self.has_running_child(&sid);
         let mut done = Done { status: self.apply_status(ty, data, &sid), running_child, ..Done::default() };
         if ty.starts_with("session.inbox.") && !sid.is_empty() {
-            let delivered = |of: fn(&opencode_kit::model::Inbox, &str) -> bool| ty == "session.inbox.delivered"
-                && data["inboxID"].as_str().is_some_and(|id| self.inboxes.get(&sid).is_some_and(|i| of(i, id)));
+            let in_inbox = |inboxes: &HashMap<String, opencode_kit::model::Inbox>, of: fn(&opencode_kit::model::Inbox, &str) -> bool| {
+                data["inboxID"].as_str().is_some_and(|id| inboxes.get(&sid).is_some_and(|i| of(i, id)))
+            };
+            let waiting = |i: &opencode_kit::model::Inbox, id: &str| {
+                i.waiting_notices().any(|n| n.id == id) || i.compaction.as_deref() == Some(id)
+            };
+            let delivered = |of: fn(&opencode_kit::model::Inbox, &str) -> bool| ty == "session.inbox.delivered" && in_inbox(&self.inboxes, of);
             done.queued_delivery = delivered(|i, id| i.queued().any(|item| item.id == id));
             done.steer_delivery = delivered(|i, id| i.steering().any(|item| item.id == id));
+            let had_waiting = in_inbox(&self.inboxes, waiting);
             done.inbox = self.apply_inbox(ty, data, &sid);
+            done.inbox_notice = done.inbox && (had_waiting || in_inbox(&self.inboxes, waiting));
         }
         if ty.starts_with("session.revert.") && !sid.is_empty() {
             done.revert = self.apply_revert(ty, data, &sid);
