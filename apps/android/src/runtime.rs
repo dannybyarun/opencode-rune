@@ -356,6 +356,14 @@ fn spawn_server(p: &Paths, password: &str) -> Result<Child, String> {
     cmd.spawn().map_err(|e| format!("could not start proot: {e}"))
 }
 
+/// Restarts the bundled server after it stopped answering (memory pressure killed proot, or the
+/// port was taken). One caller at a time; a server that already answers is a no-op.
+pub fn ensure_running() -> Result<(), String> {
+    static BOOT: Mutex<()> = Mutex::new(());
+    let _guard = BOOT.lock().unwrap_or_else(|e| e.into_inner());
+    boot(|_| {})
+}
+
 /// Make sure the runtime is extracted, start the server, and wait for it to answer.
 ///
 /// Reuses a server that is already running, so an app restart is instant.

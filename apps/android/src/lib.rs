@@ -104,7 +104,7 @@ impl Default for State {
 
 /// The server's session index (`parentID=null` keeps subagent sessions out), flattened to
 /// `(id, title)`. Same path Desktop's home list uses.
-fn fetch_sessions() -> Result<Vec<SessionInfo>, String> {
+pub(crate) fn fetch_sessions() -> Result<Vec<SessionInfo>, String> {
     let server = runtime::server().ok_or("the bundled server has no password yet")?;
     let body = server
         .get("/api/session?parentID=null&archived=false&order=desc&limit=50")

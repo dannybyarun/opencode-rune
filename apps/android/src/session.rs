@@ -64,7 +64,7 @@ fn busy_raw(messages: &serde_json::Value) -> bool {
         .as_array()
         .and_then(|a| a.last())
         .is_some_and(|m| {
-            m["role"].as_str() == Some("assistant") && m["time"]["completed"].is_null()
+            m["type"].as_str() == Some("assistant") && m["time"]["completed"].is_null()
         })
 }
 
@@ -133,15 +133,42 @@ pub(crate) fn open(s: &mut State, id: String, title: String) {
         let mut last_messages: Option<serde_json::Value> = None;
         let mut last_pending: Vec<Pending> = Vec::new();
         let mut last_error: Option<String> = None;
+        let mut failures = 0u32;
+        let mut title_checked = false;
         while flag.load(Ordering::Relaxed) {
             let mut busy = false;
             match fetch(&poll_id) {
                 Ok((messages, pending)) => {
+                    failures = 0;
                     busy = !pending.is_empty() || busy_raw(&messages);
                     let changed =
                         last_messages.as_ref() != Some(&messages) || pending != last_pending;
                     last_error = None;
                     if changed {
+                        let finished = messages["data"].as_array().and_then(|a| a.last()).is_some_and(|m| {
+                            m["type"].as_str() == Some("assistant") && !m["time"]["completed"].is_null()
+                        });
+                        if !title_checked && finished {
+                            // The server names a session after its first turn: bring the new title
+                            // to the header and the list.
+                            title_checked = true;
+                            if let Ok(rows) = crate::fetch_sessions() {
+                                let open = poll_id.clone();
+                                handle.update_if(move |s: &mut State, _tx| {
+                                    let mut changed = false;
+                                    if let Screen::Session { title, .. } = &mut s.screen {
+                                        if let Some(info) = rows.iter().find(|r| r.id == open) {
+                                            if !info.title.is_empty() && *title != info.title {
+                                                *title = info.title.clone();
+                                                changed = true;
+                                            }
+                                        }
+                                    }
+                                    s.sessions = rows;
+                                    changed
+                                });
+                            }
+                        }
                         last_messages = Some(messages.clone());
                         last_pending = pending.clone();
                         let session = poll_id.clone();
@@ -152,6 +179,11 @@ pub(crate) fn open(s: &mut State, id: String, title: String) {
                     }
                 }
                 Err(e) => {
+                    failures += 1;
+                    if failures == 3 {
+                        // The bundled server may have been reaped; boot it again before giving up.
+                        let _ = runtime::ensure_running();
+                    }
                     if last_error.as_deref() != Some(e.as_str()) {
                         last_error = Some(e.clone());
                         let session = poll_id.clone();
