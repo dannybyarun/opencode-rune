@@ -1,0 +1,23 @@
+[package]
+name = "opencode-android"
+version = "0.0.1"
+description = "OpenCode (Rune) native Android shell"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "opencode_android"
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+test = false
+doctest = false
+
+[dependencies]
+# Direct, not `workspace = true`: the workspace Rune entry enables `metal-backend`, `x11`, `dbus`
+# and `hunspell`, which do not build for Android. Keep `rev` equal to the workspace pin.
+rune = { git = "https://github.com/anomalyco/rune", rev = "08c30955eaa347911f18d0ce50bfb1f1037fa8b3", features = ["avif"] }
+opencode-kit = { path = "../../crates/opencode-kit" }
+
+[lints]
+workspace = true
