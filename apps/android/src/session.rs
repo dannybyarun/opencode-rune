@@ -88,13 +88,14 @@ pub(crate) fn open(s: &mut State, id: String, title: String) {
     };
     let flag = Arc::new(AtomicBool::new(true));
     s.poll = Some(flag.clone());
+    let poll_id = id.clone();
     let spawned = rune::task::spawn("android-session-poll", move || {
         let mut last_messages: Option<serde_json::Value> = None;
         let mut last_pending: Vec<Pending> = Vec::new();
         let mut last_error: Option<String> = None;
         while flag.load(Ordering::Relaxed) {
             let mut busy = false;
-            match fetch(&id) {
+            match fetch(&poll_id) {
                 Ok((messages, pending)) => {
                     busy = !pending.is_empty() || busy_raw(&messages);
                     let changed =
@@ -103,7 +104,7 @@ pub(crate) fn open(s: &mut State, id: String, title: String) {
                     if changed {
                         last_messages = Some(messages.clone());
                         last_pending = pending.clone();
-                        let session = id.clone();
+                        let session = poll_id.clone();
                         handle.update_if(move |s: &mut State, _tx| {
                             apply(s, &session, messages, pending);
                             true
@@ -113,7 +114,7 @@ pub(crate) fn open(s: &mut State, id: String, title: String) {
                 Err(e) => {
                     if last_error.as_deref() != Some(e.as_str()) {
                         last_error = Some(e.clone());
-                        let session = id.clone();
+                        let session = poll_id.clone();
                         handle.update_if(move |s: &mut State, _tx| {
                             if s.load_errors.get(&session) == Some(&e) {
                                 return false;
@@ -490,15 +491,13 @@ pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 }
 
 /// Connects the timeline's background wakers (image decoding, display math).
+///
+/// `setup` runs before the server has booted, so the password is read when an image is fetched,
+/// not now.
 pub(crate) fn setup(s: &mut State, waker: rune::Waker) {
     s.view.setup(waker, false);
-    let password = runtime::password();
-    let fetch: session_view::images::Fetch = Arc::new(move |hash| {
-        let server = opencode_kit::client::Server::new(runtime::BASE_URL);
-        let server = match &password {
-            Some(p) => server.with_password(p),
-            None => server,
-        };
+    let fetch: session_view::images::Fetch = Arc::new(|hash| {
+        let server = runtime::server().ok_or_else(|| "the bundled server is not running".to_owned())?;
         server.media(hash).map_err(|e| e.to_string())
     });
     s.view.media.set_fetch(fetch);
