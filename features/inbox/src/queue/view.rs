@@ -82,7 +82,11 @@ fn collapse_ws(s: &str) -> String {
 
 /// What a pending steer's bubble says: its words, or its quote/attachment count when it has none.
 pub fn pending_label(item: &InboxItem) -> String {
-    let files = model::user_files(&item.id).len().max(item.files.len());
+    let files = model::inbox_payload(&item.id)
+        .map(|p| model::parse_user_attachments(&p["files"]).len())
+        .unwrap_or(0);
+    let files = files.max(model::user_files(&item.id).len()).max(item.files.len())
+        + opencode_kit::mention::user_path_attachments(&item.id).len();
     let quotes = model::user_comments(&item.id)
         .iter()
         .filter(|c| matches!(c, PromptComment::Quote(_) | PromptComment::Note(_)))

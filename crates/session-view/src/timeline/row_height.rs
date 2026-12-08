@@ -282,9 +282,10 @@ fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64,
             crate::fold::default_viewport()
         };
         let quotes = quote_open_stamp(expanded, id)?;
+        let attach_count = if text.trim().is_empty() { super::parts::user_attachment_count(id) } else { 0 };
         let mut h = DefaultHasher::new();
         (
-            layout, &t.session, &r.key, id.as_str(), text.as_str(),
+            layout, &t.session, &r.key, id.as_str(), text.as_str(), attach_count,
             [*above, *below, fold_user, open, s.assistive()],
             [top.to_bits(), viewport.to_bits(), r.room_under(s).to_bits()],
             quotes, s.user_status_version(id),

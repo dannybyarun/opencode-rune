@@ -581,10 +581,12 @@ impl App {
         self.projects.iter().find(|p| p.id == id)
     }
 
-    /// Whether `id`'s inbox has queued/steered prompts or a pending compaction waiting to run
-    /// (matches official `sessionBusy`: `packages/app/src/shell/layout/project-avatar-state.ts:109-114`).
+    /// Whether `id`'s inbox has steered prompts or a pending compaction waiting to run.
+    /// Parked `Delivery::Queue` items sit in the queue tray without keeping the session or
+    /// timeline busy (`packages/app/src/session/composer/adapter.ts:38`,
+    /// `packages/app/src/session/timeline/controller.tsx:217`).
     pub(crate) fn inbox_busy(&self, id: &str) -> bool {
-        self.inboxes.get(id).is_some_and(|i| !i.items.is_empty() || i.compaction.is_some())
+        self.inboxes.get(id).is_some_and(|i| i.steering().next().is_some() || i.compaction.is_some())
     }
 
     fn last_settled_message<'a>(&self, t: &'a Transcript) -> Option<&'a opencode_kit::model::Message> {
@@ -640,7 +642,7 @@ impl App {
         }
         let root = self.root_of(id);
         self.running.iter().any(|x| x != id && self.descends(x, id))
-            || self.inboxes.iter().any(|(x, inbox)| x != id && (!inbox.items.is_empty() || inbox.compaction.is_some()) && self.descends(x, id))
+            || self.inboxes.iter().any(|(x, inbox)| x != id && (inbox.steering().next().is_some() || inbox.compaction.is_some()) && self.descends(x, id))
             || self.pending.iter().any(|p| matches!(p, Pending::Permission { .. }) && self.root_of(p.session()) == root)
     }
 

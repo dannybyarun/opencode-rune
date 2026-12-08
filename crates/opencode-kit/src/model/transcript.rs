@@ -1,9 +1,17 @@
 //! Live session transcript state, page merging, gap barrier, and `/api/event` application.
 
+mod streaming;
+
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, OnceLock, PoisonError};
 
 use serde_json::Value;
+
+pub use self::streaming::is_live_run_step;
+use self::streaming::{
+    clear_live_run_transcript, clear_streaming_message, clear_streaming_messages,
+    clear_streaming_transcript, is_streaming, mark_live_run_step, mark_streaming,
+    retain_streaming_parts, stream_ordinal, unmark_live_run_step, unmark_streaming,
+};
 
 use super::{
     Assistant, Compaction, CompactionStatus, Message, Part, Retry, StepError, Tokens, ToolStatus, compaction,
@@ -105,6 +113,7 @@ impl Transcript {
             }
             if !open {
                 gapped.remove(&new.id);
+                unmark_live_run_step(&new.id);
             }
         }
         clear_streaming_messages(gapped);
@@ -268,6 +277,18 @@ impl Transcript {
                 if id.is_empty() || self.messages.iter().any(|m| m.id() == id) {
                     return None;
                 }
+                clear_live_run_transcript(&self.messages);
+                if super::user_files(&id).is_empty() {
+                    let mut files = super::parse_user_attachments(&d["files"]);
+                    if files.is_empty()
+                        && let Some(payload) = super::inbox::inbox_payload(&id)
+                    {
+                        files = super::parse_user_attachments(&payload["files"]);
+                    }
+                    if !files.is_empty() {
+                        super::set_user_files(&id, files);
+                    }
+                }
                 super::inbox::forget_inbox_payload(&id);
                 let at = self.messages.len();
                 set_user_created(&id, d["time"]["created"].as_i64().unwrap_or(now));
@@ -341,6 +362,7 @@ impl Transcript {
             }
             "session.step.started" => {
                 // `packages/client/src/solid/data.ts:1152-1172`: use `started` and clear `completed` on retry.
+                mark_live_run_step(&mid);
                 let started = d["started"].as_i64().unwrap_or(now);
                 let (model, agent) = (model_of(&d["model"]), d["agent"].as_str().filter(|a| !a.is_empty()).map(str::to_owned));
                 match self.assistant_at(&mid) {
@@ -412,6 +434,7 @@ impl Transcript {
                 let ending = !(ty == "session.execution.interrupted" && d["reason"] == "shutdown");
                 if ending {
                     clear_streaming_transcript(&self.messages);
+                    clear_live_run_transcript(&self.messages);
                 }
                 let idle = ending && self.apply_idle(d);
                 let mut low = idle.then_some(before);
@@ -628,6 +651,7 @@ impl Transcript {
                     a.changed = strings(&d["files"]);
                 }
                 if ty == "session.step.failed" {
+                    unmark_live_run_step(&mid);
                     a.error = Some(d["error"]["message"].as_str().unwrap_or("The step failed").to_owned());
                     a.failure = StepError::parse(&d["error"]);
                 }
@@ -727,66 +751,4 @@ fn restamp_message(m: &mut Message) {
     }
 }
 
-/// Text and reasoning parts whose `session.{text,reasoning}.started` this client saw
-/// (`packages/client/src/solid/data.ts:616-624`, `opencode#68097`).
-fn streaming_parts() -> &'static Mutex<HashSet<(String, bool, usize)>> {
-    static PARTS: OnceLock<Mutex<HashSet<(String, bool, usize)>>> = OnceLock::new();
-    PARTS.get_or_init(|| Mutex::new(HashSet::new()))
-}
 
-fn stream_ordinal(parts: &[Part], is_text: bool, ordinal: Option<usize>) -> usize {
-    ordinal.unwrap_or_else(|| {
-        let kind = |p: &Part| if is_text { matches!(p, Part::Text { .. }) } else { matches!(p, Part::Reasoning { .. }) };
-        parts.iter().filter(|p| kind(p)).count().saturating_sub(1)
-    })
-}
-
-fn mark_streaming(mid: &str, is_text: bool, ordinal: usize) {
-    let mut set = streaming_parts().lock().unwrap_or_else(PoisonError::into_inner);
-    if set.len() >= 4096 {
-        set.clear();
-    }
-    set.insert((mid.to_owned(), is_text, ordinal));
-}
-
-fn is_streaming(mid: &str, is_text: bool, ordinal: usize) -> bool {
-    let set = streaming_parts().lock().unwrap_or_else(PoisonError::into_inner);
-    !set.is_empty() && set.iter().any(|(m, t, o)| *t == is_text && *o == ordinal && m == mid)
-}
-
-fn unmark_streaming(mid: &str, is_text: bool, ordinal: usize) {
-    let mut set = streaming_parts().lock().unwrap_or_else(PoisonError::into_inner);
-    if !set.is_empty() {
-        set.retain(|(m, t, o)| !(*t == is_text && *o == ordinal && m == mid));
-    }
-}
-
-fn clear_streaming_message(id: &str) {
-    retain_streaming_parts(id, &[]);
-}
-
-fn retain_streaming_parts(id: &str, keep: &[(bool, usize)]) {
-    let mut set = streaming_parts().lock().unwrap_or_else(PoisonError::into_inner);
-    if set.is_empty() {
-        return;
-    }
-    set.retain(|(mid, is_text, ord)| mid != id || keep.contains(&(*is_text, *ord)));
-}
-
-fn clear_streaming_messages(ids: &HashSet<String>) {
-    if ids.is_empty() {
-        return;
-    }
-    let mut set = streaming_parts().lock().unwrap_or_else(PoisonError::into_inner);
-    if set.is_empty() {
-        return;
-    }
-    set.retain(|(mid, _, _)| !ids.contains(mid));
-}
-
-fn clear_streaming_transcript(messages: &[Message]) {
-    let mut set = streaming_parts().lock().unwrap_or_else(PoisonError::into_inner);
-    if set.is_empty() { return; }
-    set.retain(|(mid, _, _)| !messages.iter().rev().any(|m| matches!(m, Message::Assistant(a) if a.id == *mid)));
-    if set.is_empty() && set.capacity() > 64 { set.shrink_to_fit(); }
-}
