@@ -233,9 +233,37 @@ fn apply(s: &mut State, session: &str, raw: serde_json::Value, pending: Vec<Pend
     }
 }
 
+/// The session a screen belongs to: the timeline itself or its actions page.
+fn current_session(s: &State) -> Option<(String, String)> {
+    match &s.screen {
+        Screen::Session { id, title } | Screen::Actions { id, title } => Some((id.clone(), title.clone())),
+        _ => None,
+    }
+}
+
+/// Opens the actions page (rename, archive, delete) for the open session.
+fn open_actions(s: &mut State) {
+    let Some((id, title)) = current_session(s) else {
+        return;
+    };
+    s.delete_confirm = None;
+    s.send_error = None;
+    s.screen = Screen::Actions { id, title };
+}
+
+/// Back from the actions page to the timeline.
+fn back_to_session(s: &mut State) {
+    let Screen::Actions { id, title } = s.screen.clone() else {
+        return;
+    };
+    s.delete_confirm = None;
+    s.send_error = None;
+    s.screen = Screen::Session { id, title };
+}
+
 /// Opens the rename page for the open session, with its title in the field.
 fn start_rename(s: &mut State) {
-    let Screen::Session { id, title } = s.screen.clone() else {
+    let Some((id, title)) = current_session(s) else {
         return;
     };
     s.delete_confirm = None;
@@ -361,9 +389,115 @@ fn button_label(label: &'static str, dark: bool, on_press: impl Fn(&mut State) +
         .child(text(label).font(type_::BODY).color(t.text))
 }
 
+/// Archives the session (`PATCH /api/session/:id` archive), then returns to the list.
+fn archive_press(s: &mut State, id: String) {
+    let Some(handle) = s.handle.clone() else {
+        return;
+    };
+    s.send_error = None;
+    let spawned = rune::task::spawn("android-archive", move || {
+        let result = server().and_then(|server| server.archive(&id).map_err(|e| e.to_string()));
+        handle.update_if(move |s: &mut State, _tx| {
+            match &result {
+                Ok(()) => {
+                    s.sessions.retain(|info| info.id != id);
+                    s.transcripts.remove(&id);
+                    s.local.remove(&id);
+                    s.load_errors.remove(&id);
+                    close(s);
+                }
+                Err(e) => s.send_error = Some(format!("Could not archive the session: {e}")),
+            }
+            true
+        });
+    });
+    if spawned.is_err() {
+        s.send_error = Some("Could not start the archive task.".into());
+    }
+}
+
+/// The actions page: rename, archive, delete the open session.
+pub(crate) fn actions_page(s: &State, cx: &mut Cx<State>) -> El {
+    let dark = cx.system_dark();
+    let t = tok::theme(dark);
+    let [top, right, bottom, left] = cx.safe_area();
+    let (id, title) = match &s.screen {
+        Screen::Actions { id, title } => (id.clone(), title.clone()),
+        _ => return el(),
+    };
+    let confirming = s.delete_confirm.as_deref() == Some(id.as_str());
+    let mut page = col()
+        .key("actions-page")
+        .w_full()
+        .h_full()
+        .pt(12.0 + top)
+        .pr(18.0 + right)
+        .pb(12.0 + bottom.max(cx.keyboard_inset()))
+        .pl(18.0 + left)
+        .gap(10.0)
+        .fill(t.bg)
+        .child(
+            row()
+                .gap(10.0)
+                .center_y()
+                .child(button_label("‹ Session", dark, back_to_session))
+                .child(
+                    text(title)
+                        .font(type_::BODY)
+                        .color(t.text)
+                        .truncate()
+                        .grow(1.0),
+                ),
+        )
+        .child(
+            action_card("Rename", "Change the title", false, |s: &mut State| start_rename(s), dark),
+        )
+        .child(action_card(
+            "Archive",
+            "Hide it from the session list",
+            false,
+            move |s: &mut State| archive_press(s, id.clone()),
+            dark,
+        ))
+        .child(action_card(
+            if confirming { "Delete?" } else { "Delete" },
+            if confirming { "Tap again to delete it for good" } else { "Two taps to delete it for good" },
+            true,
+            delete_press,
+            dark,
+        ));
+    if let Some(err) = &s.send_error {
+        page = page.child(text(err.clone()).font(CAPTION).color(t.text_secondary));
+    }
+    page
+}
+
+/// A full-width actions-page row: a label, a caption under it, and a press handler.
+fn action_card(
+    label: &str,
+    caption: &str,
+    danger: bool,
+    on_press: impl Fn(&mut State) + 'static,
+    dark: bool,
+) -> El {
+    let t = tok::theme(dark);
+    let color = if danger { session_view::palette::pal(dark).danger } else { t.text };
+    el()
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .w_full()
+        .padding(14.0)
+        .radius(10.0)
+        .fill(t.card)
+        .on_press(on_press)
+        .child(text(label.to_owned()).font(type_::BODY).color(color))
+        .child(text(caption.to_owned()).font(CAPTION).color(t.text_secondary))
+}
+
 /// The header's Delete: asks on the first tap, deletes the session on the second.
 fn delete_press(s: &mut State) {
-    let Some(id) = session_id(s).map(str::to_owned) else {
+    let Some((id, _)) = current_session(s) else {
         return;
     };
     if s.delete_confirm.as_deref() != Some(id.as_str()) {
@@ -862,6 +996,10 @@ pub(crate) fn on_key(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
             cancel_rename(s);
             true
         }
+        Screen::Actions { .. } => {
+            back_to_session(s);
+            true
+        }
         Screen::List => false,
     }
 }
@@ -958,23 +1096,19 @@ fn header(s: &State, p: &session_view::palette::Pal, title: &str) -> El {
                 .font(type_::BODY)
                 .color(p.text)
                 .truncate()
-                .grow(1.0)
-                .on_press(|s: &mut State| start_rename(s)),
+                .grow(1.0),
         );
-    // Two taps: the first asks, the second deletes. Desktop asks in a dialog.
-    let confirming = s.delete_confirm.as_deref() == session_id(s);
-    let label = if confirming { "Delete?" } else { "Delete" };
     bar = bar.child(
         el()
             .role("button")
-            .label(label)
+            .label("Session actions")
             .focusable(true)
-            .h(36.0)
-            .px(10.0)
+            .size(36.0, 36.0)
             .radius(8.0)
             .fill(p.layer1)
-            .on_press(delete_press)
-            .child(text(label).font(type_::BODY).color(if confirming { p.danger } else { p.text })),
+            .center()
+            .on_press(|s: &mut State| open_actions(s))
+            .child(text("⋯").font(type_::BODY).color(p.text)),
     );
     if let Some(err) = &s.send_error {
         bar = bar.child(text(err.clone()).font(CAPTION).color(p.danger).truncate());

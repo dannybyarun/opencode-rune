@@ -220,7 +220,7 @@ pub(crate) fn page(s: &State, cx: &mut Cx<State>) -> El {
             }
             return page;
         }
-        Screen::List | Screen::Session { .. } | Screen::Rename { .. } => return el(),
+        Screen::List | Screen::Session { .. } | Screen::Rename { .. } | Screen::Actions { .. } => return el(),
         Screen::Providers => {}
     }
 
