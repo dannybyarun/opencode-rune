@@ -233,6 +233,134 @@ fn apply(s: &mut State, session: &str, raw: serde_json::Value, pending: Vec<Pend
     }
 }
 
+/// Opens the rename page for the open session, with its title in the field.
+fn start_rename(s: &mut State) {
+    let Screen::Session { id, title } = s.screen.clone() else {
+        return;
+    };
+    s.delete_confirm = None;
+    s.send_error = None;
+    s.edit = TextEdit::new(title);
+    s.screen = Screen::Rename { id };
+}
+
+/// Back from the rename page without saving.
+fn cancel_rename(s: &mut State) {
+    let Screen::Rename { id } = s.screen.clone() else {
+        return;
+    };
+    let title = s
+        .sessions
+        .iter()
+        .find(|info| info.id == id)
+        .map(|info| info.title.clone())
+        .unwrap_or_else(|| "Session".to_owned());
+    s.send_error = None;
+    s.edit = TextEdit::new("");
+    s.screen = Screen::Session { id, title };
+}
+
+/// Saves the rename page's title (`PATCH /api/session/:id`), then reopens the session.
+fn submit_rename(s: &mut State) {
+    let Screen::Rename { id } = s.screen.clone() else {
+        return;
+    };
+    let title = s.edit.text.trim().to_owned();
+    if title.is_empty() {
+        s.send_error = Some("Type a title first.".into());
+        return;
+    }
+    let Some(handle) = s.handle.clone() else {
+        return;
+    };
+    s.send_error = None;
+    let spawned = rune::task::spawn("android-rename", move || {
+        let result = server().and_then(|server| {
+            server.rename_session(&id, &title).map_err(|e| e.to_string())
+        });
+        handle.update_if(move |s: &mut State, _tx| {
+            match &result {
+                Ok(()) => {
+                    if let Some(info) = s.sessions.iter_mut().find(|info| info.id == id) {
+                        info.title.clone_from(&title);
+                    }
+                    if let Screen::Rename { .. } = s.screen {
+                        s.screen = Screen::Session { id: id.clone(), title: title.clone() };
+                        s.edit = TextEdit::new("");
+                    }
+                }
+                Err(e) => s.send_error = Some(format!("Could not rename the session: {e}")),
+            }
+            true
+        });
+    });
+    if spawned.is_err() {
+        s.send_error = Some("Could not start the rename task.".into());
+    }
+}
+
+/// The rename page: the title in a field, Save and Cancel.
+pub(crate) fn rename_page(s: &State, cx: &mut Cx<State>) -> El {
+    let dark = cx.system_dark();
+    let t = tok::theme(dark);
+    let [top, right, bottom, left] = cx.safe_area();
+    let mut page = col()
+        .key("rename-page")
+        .w_full()
+        .h_full()
+        .pt(12.0 + top)
+        .pr(18.0 + right)
+        .pb(12.0 + bottom.max(cx.keyboard_inset()))
+        .pl(18.0 + left)
+        .gap(10.0)
+        .fill(t.bg)
+        .child(
+            row()
+                .gap(10.0)
+                .center_y()
+                .child(text("Rename session").font(type_::TITLE).color(t.text).grow(1.0)),
+        )
+        .child(
+            rune::text_input(&s.edit, type_::BODY)
+                .key("rename-title")
+                .label("Session title")
+                .w_full()
+                .h(44.0)
+                .padding(10.0)
+                .radius(10.0)
+                .fill(t.card)
+                .color(t.text)
+                .placeholder("Session title", t.text_secondary)
+                .on_edit(|s: &mut State| &mut s.edit)
+                .on_submit(|s: &mut State, _tx| submit_rename(s)),
+        )
+        .child(
+            row()
+                .gap(10.0)
+                .child(button_label("Cancel", dark, cancel_rename))
+                .child(button_label("Save", dark, submit_rename)),
+        );
+    if let Some(err) = &s.send_error {
+        page = page.child(text(err.clone()).font(CAPTION).color(t.text_secondary));
+    }
+    page
+}
+
+/// A plain button for the rename page (the list's `button` lives in `lib.rs`).
+fn button_label(label: &'static str, dark: bool, on_press: impl Fn(&mut State) + 'static) -> El {
+    let t = tok::theme(dark);
+    el()
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .h(40.0)
+        .px(14.0)
+        .radius(10.0)
+        .fill(t.card)
+        .on_press(on_press)
+        .child(text(label).font(type_::BODY).color(t.text))
+}
+
 /// The header's Delete: asks on the first tap, deletes the session on the second.
 fn delete_press(s: &mut State) {
     let Some(id) = session_id(s).map(str::to_owned) else {
@@ -730,6 +858,10 @@ pub(crate) fn on_key(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
             close(s);
             true
         }
+        Screen::Rename { .. } => {
+            cancel_rename(s);
+            true
+        }
         Screen::List => false,
     }
 }
@@ -826,7 +958,8 @@ fn header(s: &State, p: &session_view::palette::Pal, title: &str) -> El {
                 .font(type_::BODY)
                 .color(p.text)
                 .truncate()
-                .grow(1.0),
+                .grow(1.0)
+                .on_press(|s: &mut State| start_rename(s)),
         );
     // Two taps: the first asks, the second deletes. Desktop asks in a dialog.
     let confirming = s.delete_confirm.as_deref() == session_id(s);

@@ -32,6 +32,7 @@ pub(crate) enum Screen {
     Session { id: String, title: String },
     Providers,
     Connect { id: String, name: String },
+    Rename { id: String },
 }
 
 pub struct State {
@@ -128,6 +129,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     match &s.screen {
         Screen::Session { .. } => session::page(s, cx),
         Screen::Providers | Screen::Connect { .. } => providers::page(s, cx),
+        Screen::Rename { .. } => session::rename_page(s, cx),
         Screen::List => list_page(s, cx),
     }
 }
