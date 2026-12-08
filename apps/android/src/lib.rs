@@ -193,12 +193,13 @@ fn list_page(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
     for (id, title) in s.sessions.clone() {
+        let row_title = title.clone();
         let row = el()
             .w_full()
             .padding(14.0)
             .radius(10.0)
             .fill(t.card)
-            .on_press(move |s: &mut State| session::open(s, id.clone(), title.clone()))
+            .on_press(move |s: &mut State| session::open(s, id.clone(), row_title.clone()))
             .child(text(title).font(type_::BODY).color(t.text));
         page = page.child(row);
     }

@@ -75,7 +75,7 @@ pub(crate) fn open(s: &mut State, id: String, title: String) {
         title,
     };
     s.send_error = None;
-    s.edit = TextEdit::new();
+    s.edit = TextEdit::new("");
     s.pending.clear();
     s.replying.clear();
     s.dock = session_view::dock::Dock::default();
@@ -218,7 +218,7 @@ impl State {
             return;
         };
         let mid = opencode_kit::client::message_id();
-        self.edit = TextEdit::new();
+        self.edit = TextEdit::new("");
         self.send_error = None;
         let prompt = opencode_kit::prompt::Prompt {
             id: Some(mid.clone()),

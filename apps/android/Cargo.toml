@@ -19,6 +19,7 @@ doctest = false
 rune = { workspace = true, features = ["avif"] }
 opencode-kit = { path = "../../crates/opencode-kit" }
 session-view = { path = "../../crates/session-view" }
+rune-kit = { workspace = true, features = ["markdown", "mermaid", "math"] }
 rune-knobs.workspace = true
 serde_json.workspace = true
 # Bundled server: assets live in the APK, which is a zip; the rootfs is a plain tar.
