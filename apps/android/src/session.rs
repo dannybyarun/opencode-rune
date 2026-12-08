@@ -495,6 +495,14 @@ impl TimelineHost for State {
     fn retry_loading(&mut self, session: &str, _tx: &mut Tx) {
         retry(self, session.to_owned());
     }
+    fn can_switch_model(&self) -> bool {
+        true
+    }
+    fn switch_model(&mut self, tx: &mut Tx) {
+        // The free-limit notice's inline action: the same model dialog the toolbar opens.
+        self.open_picker(session_view::pickers::Kind::Model);
+        tx.instant();
+    }
     session_view::delegate_view_state!(view);
 }
 
