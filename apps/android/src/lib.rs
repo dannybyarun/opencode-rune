@@ -37,7 +37,7 @@ pub(crate) enum Screen {
 pub struct State {
     pub(crate) handle: Option<AppHandle<State>>,
     booting: bool,
-    ready: bool,
+    pub(crate) ready: bool,
     status: String,
     error: Option<String>,
     busy: bool,
@@ -67,6 +67,8 @@ pub struct State {
     pub(crate) providers: Vec<providers::ProviderRow>,
     /// Files and pictures picked for the next prompt (the composer's attachment chips).
     pub(crate) attachments: Vec<opencode_kit::model::Attachment>,
+    /// When the list last read the session index, for its slow background refresh.
+    pub(crate) list_refreshed: i64,
 }
 
 impl Default for State {
@@ -98,6 +100,7 @@ impl Default for State {
             pickers: session_view::pickers::Pickers::default(),
             providers: Vec::new(),
             attachments: Vec::new(),
+            list_refreshed: 0,
         }
     }
 }
@@ -314,6 +317,7 @@ pub(crate) fn refresh_sessions(s: &mut State) {
     if s.busy {
         return;
     }
+    s.list_refreshed = s.now_ms;
     let Some(handle) = s.handle.clone() else {
         s.error = Some("The app is still starting; try again.".into());
         return;

@@ -653,6 +653,11 @@ pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     s.clock = now;
     s.now_ms = now_ms();
     let resized = std::mem::take(&mut s.width_dirty);
+    // The list shows sessions a desktop session or another device made through this server;
+    // re-read it slowly while it is on screen.
+    if s.ready && matches!(s.screen, Screen::List) && !s.busy && s.now_ms - s.list_refreshed > 5_000 {
+        crate::refresh_sessions(s);
+    }
     resized
         | session_view::poll(s, now, tx)
         | session_view::pickers::hover::poll(s, now, tx)
