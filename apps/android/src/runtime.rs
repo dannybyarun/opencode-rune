@@ -477,10 +477,16 @@ pub fn boot(mut report: impl FnMut(&str)) -> Result<(), String> {
 
 /// Stop the bundled server (used by "Restart").
 pub fn stop() {
-    let mut slot = proot_state().lock().unwrap();
-    if let Some(mut child) = slot.take() {
-        let pid = child.id().to_string();
-        let _ = Command::new("/system/bin/kill").args(["-9", pid.as_str()]).status();
-        let _ = child.wait();
+    {
+        let mut slot = proot_state().lock().unwrap();
+        if let Some(mut child) = slot.take() {
+            let pid = child.id().to_string();
+            let _ = Command::new("/system/bin/kill").args(["-9", pid.as_str()]).status();
+            let _ = child.wait();
+        }
+    }
+    // A server adopted from an earlier app process has no handle here: use its pid file.
+    if let Ok(p) = paths() {
+        kill_stale(&p.root);
     }
 }

@@ -184,8 +184,13 @@ fn list_page(s: &State, cx: &mut Cx<State>) -> El {
                     dark,
                     refresh,
                 ))
-                .child(button("New session", dark, new_session))
-                .child(button("Providers", dark, providers::load)),
+                .child(button("New session", dark, new_session)),
+        )
+        .child(
+            row()
+                .gap(8.0)
+                .child(button("Providers", dark, providers::load))
+                .child(button("Restart server", dark, restart)),
         );
 
     if s.busy && s.sessions.is_empty() {
@@ -248,27 +253,68 @@ fn start_boot(s: &mut State) {
             });
         });
         handle.update_if(move |s: &mut State, _| {
-            s.booting = false;
-            match result {
-                Ok(()) => {
-                    s.ready = true;
-                    s.error = None;
-                    s.status = "Server ready".into();
-                    refresh(s);
-                    session::load_catalog(s);
-                }
-                Err(e) => {
-                    s.ready = false;
-                    s.status = "Could not start the bundled server.".into();
-                    s.error = Some(e);
-                }
-            }
+            booted(s, result);
             true
         });
     });
     if spawned.is_err() {
         s.booting = false;
         s.error = Some("Could not start the boot task.".into());
+    }
+}
+
+/// Lands a boot's outcome: ready with a session list, or the error a retry can act on.
+fn booted(s: &mut State, result: Result<(), String>) {
+    s.booting = false;
+    match result {
+        Ok(()) => {
+            s.ready = true;
+            s.error = None;
+            s.status = "Server ready".into();
+            refresh(s);
+            session::load_catalog(s);
+        }
+        Err(e) => {
+            s.ready = false;
+            s.status = "Could not start the bundled server.".into();
+            s.error = Some(e);
+        }
+    }
+}
+
+/// Kills and boots the bundled server again; the list's escape hatch for a hung server.
+fn restart(s: &mut State) {
+    if s.booting || s.busy {
+        return;
+    }
+    let Some(handle) = s.handle.clone() else {
+        return;
+    };
+    s.booting = true;
+    s.ready = false;
+    s.error = None;
+    s.status = "Restarting the bundled server…".into();
+    let spawned = rune::task::spawn("android-restart", move || {
+        runtime::stop();
+        let reporter = handle.clone();
+        let result = runtime::boot(move |msg| {
+            let msg = msg.to_owned();
+            reporter.update_if(move |s: &mut State, _| {
+                if s.status == msg {
+                    return false;
+                }
+                s.status = msg.clone();
+                true
+            });
+        });
+        handle.update_if(move |s: &mut State, _| {
+            booted(s, result);
+            true
+        });
+    });
+    if spawned.is_err() {
+        s.booting = false;
+        s.error = Some("Could not start the restart task.".into());
     }
 }
 
