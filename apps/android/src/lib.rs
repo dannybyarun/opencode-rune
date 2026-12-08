@@ -65,6 +65,8 @@ pub struct State {
     pub(crate) pickers: session_view::pickers::Pickers,
     /// Provider integrations, for the Connect screen.
     pub(crate) providers: Vec<providers::ProviderRow>,
+    /// Files and pictures picked for the next prompt (the composer's attachment chips).
+    pub(crate) attachments: Vec<opencode_kit::model::Attachment>,
 }
 
 impl Default for State {
@@ -95,6 +97,7 @@ impl Default for State {
             replying: HashSet::new(),
             pickers: session_view::pickers::Pickers::default(),
             providers: Vec::new(),
+            attachments: Vec::new(),
         }
     }
 }
@@ -360,6 +363,7 @@ pub fn start() {
     let spec = AppSpec {
         setup: Some(session::setup),
         poll: Some(session::poll),
+        on_key: Some(session::on_key),
         ..spec
     };
     let app = App::new(spec);

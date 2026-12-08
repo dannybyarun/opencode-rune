@@ -18,6 +18,7 @@ doctest = false
 # Rune twice and the linker rejects two `android_main` symbols.
 rune = { workspace = true, features = ["avif"] }
 opencode-kit = { path = "../../crates/opencode-kit" }
+opencode-platform = { path = "../../crates/opencode-platform" }
 session-view = { path = "../../crates/session-view" }
 rune-kit = { workspace = true, features = ["markdown", "mermaid", "math"] }
 rune-knobs.workspace = true

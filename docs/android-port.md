@@ -35,6 +35,9 @@ and the app's own phone UI is small enough to own.
 | Auto-refresh while a turn streams (0.6 s), slower when idle | done (phase 3b) |
 | Agent / model / effort pickers in the composer (shared `session-view::pickers`) | done (phase 3c) |
 | Provider connect (API keys via `POST /api/integration/:id/connect/key`) | done (phase 3d, keys only) |
+| File and image attachments (SAF picker → inline prompt files) | done (phase 3e) |
+| Markdown pictures: workspace files via `/api/fs/read`, web images via `opencode-platform` | done (phase 3e) |
+| Android Back: closes a picker, else leaves the screen | done (phase 3e) |
 | Keep alive in background (foreground service) | phase 4 |
 | Polished phones UI, share, deep links, release signing | phase 4 |
 

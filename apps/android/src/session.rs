@@ -115,6 +115,7 @@ pub(crate) fn open(s: &mut State, id: String, title: String) {
     };
     s.send_error = None;
     s.edit = TextEdit::new("");
+    s.attachments.clear();
     s.pending.clear();
     s.replying.clear();
     s.dock = session_view::dock::Dock::default();
@@ -251,7 +252,7 @@ impl State {
             return;
         };
         let text = self.edit.text.trim().to_owned();
-        if text.is_empty() {
+        if text.is_empty() && self.attachments.is_empty() {
             return;
         }
         let Some(handle) = self.handle.clone() else {
@@ -261,9 +262,17 @@ impl State {
         let pick = self.selection();
         self.edit = TextEdit::new("");
         self.send_error = None;
+        // The attachments' bytes ride inline in the prompt request (`FileInput::inline`).
+        let files: Vec<opencode_kit::prompt::FileInput> = self
+            .attachments
+            .iter()
+            .map(|a| opencode_kit::prompt::FileInput::inline(&a.name, &a.mime, a.bytes.clone()))
+            .collect();
+        self.attachments.clear();
         let prompt = opencode_kit::prompt::Prompt {
             id: Some(mid.clone()),
             text: text.clone(),
+            files,
             agent: (!pick.agent.is_empty()).then(|| pick.agent.clone()),
             model: (!pick.model.id.is_empty()).then_some(pick.model.clone()),
             ..Default::default()
@@ -482,6 +491,47 @@ impl ComposerHost for State {
     fn composer_placeholder(&self) -> String {
         "Message OpenCode…".to_owned()
     }
+    fn composer_attachments(&self) -> &[opencode_kit::model::Attachment] {
+        &self.attachments
+    }
+    fn composer_pick_attachment(&mut self, tx: &mut Tx) {
+        // The Android document picker (SAF) behind Rune's `pick_files`.
+        tx.pick_files(rune::FileDialogOptions::default(), |s: &mut State, result, _tx| {
+            let handles = match result {
+                Ok(Some(handles)) => handles,
+                Ok(None) => return,
+                Err(e) => {
+                    s.send_error = Some(format!("Could not open the picker: {e}"));
+                    return;
+                }
+            };
+            for handle in handles {
+                let name = handle.name().to_owned();
+                let mime = handle.mime().map(str::to_owned).unwrap_or_else(|| mime_for(&name));
+                match handle.read_bytes() {
+                    Ok(bytes) if bytes.len() <= session_view::composer::attachments::MAX_BYTES => {
+                        s.attachments.push(opencode_kit::model::Attachment {
+                            mime,
+                            name,
+                            bytes: bytes.into(),
+                            media: None,
+                        });
+                    }
+                    Ok(bytes) => s.send_error =
+                        Some(format!("{name} is {} MB; the limit is {} MB.", bytes.len() >> 20, session_view::composer::attachments::MAX_BYTES >> 20)),
+                    Err(e) => s.send_error = Some(format!("Could not read {name}: {e}")),
+                }
+            }
+        });
+    }
+    fn composer_paste_attachment(&mut self, attachment: opencode_kit::model::Attachment) -> bool {
+        self.attachments.push(attachment);
+        true
+    }
+    fn composer_remove_attachment(&mut self, identity: &str) {
+        self.attachments
+            .retain(|a| session_view::images::identity(a) != identity);
+    }
     fn composer_toolbar_items(&self, p: &session_view::palette::Pal, _scope: &str, _queues: bool) -> Vec<El> {
         session_view::pickers::view::triggers(self, p)
     }
@@ -576,6 +626,28 @@ pub(crate) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         | session_view::pickers::hover::poll(s, now, tx)
 }
 
+/// Android's Back (Rune's `Escape`): dismiss an open picker, else leave the screen.
+pub(crate) fn on_key(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    if ev.key != rune::Key::Escape {
+        return false;
+    }
+    if s.pickers.open().is_some() {
+        s.close_picker(true);
+        return true;
+    }
+    match s.screen {
+        Screen::Connect { .. } | Screen::Providers => {
+            crate::providers::close(s);
+            true
+        }
+        Screen::Session { .. } => {
+            close(s);
+            true
+        }
+        Screen::List => false,
+    }
+}
+
 /// Connects the timeline's background wakers (image decoding, display math).
 ///
 /// `setup` runs before the server has booted, so the password is read when an image is fetched,
@@ -587,6 +659,56 @@ pub(crate) fn setup(s: &mut State, waker: rune::Waker) {
         server.media(hash).map_err(|e| e.to_string())
     });
     s.view.media.set_fetch(fetch);
+    // Markdown pictures: a workspace file through the bundled server's `/api/fs/read`, a web
+    // picture straight from the web — what Desktop does in `set_media_fetch`.
+    let files: session_view::images::markdown::FileFetch = Arc::new(|directory: &str, path: &str| {
+        let server = runtime::server().ok_or_else(|| "the bundled server is not running".to_owned())?;
+        let encoded = encode_fs_path(path);
+        let dir = encode_uri_component(directory);
+        server
+            .get_bytes(&format!("/api/fs/read/{encoded}?location%5Bdirectory%5D={dir}"))
+            .map_err(|e| e.to_string())
+    });
+    s.view
+        .media
+        .markdown
+        .set_fetch(files, Arc::new(opencode_platform::web_fetch::get));
+}
+
+/// `encodeURIComponent`: everything but the unreserved characters is percent-encoded.
+fn encode_uri_component(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// A file path as the server's `/api/fs/read/:path` wants it: segments joined by `/`.
+fn encode_fs_path(path: &str) -> String {
+    path.split('/')
+        .filter(|seg| !seg.is_empty())
+        .map(encode_uri_component)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// The MIME type for a picked file the platform did not label, by extension.
+fn mime_for(name: &str) -> String {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "heic" => "image/heic",
+        "pdf" => "application/pdf",
+        "txt" | "md" => "text/plain",
+        "json" => "application/json",
+        _ => "application/octet-stream",
+    }
+    .to_owned()
 }
 
 // ---------------------------------------------------------------------------------------------
