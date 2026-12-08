@@ -14,7 +14,7 @@ use rune::{Cx, El, TextEdit, Tx, TextStyle, col, el, row, text};
 use rune_knobs::Knobs;
 use session_view::composer::ComposerHost;
 use session_view::dock::DockHost;
-use session_view::pickers::{Effort, PickerHost, Selection};
+use session_view::pickers::{Effort, ModelAction, PickerHost, Selection};
 use session_view::TimelineHost;
 
 use crate::runtime;
@@ -548,6 +548,21 @@ impl PickerHost for State {
     }
     fn picker_fallback_model(&self) -> Option<opencode_kit::model::ModelRef> {
         self.pickers.fallback_model()
+    }
+    fn picker_model_actions(&self) -> Vec<ModelAction> {
+        // No Manage on the phone: it hides models, and the list is short enough already.
+        vec![ModelAction::Connect]
+    }
+    fn picker_model_action(&mut self, action: ModelAction, _tx: &mut Tx) {
+        if action == ModelAction::Connect {
+            self.close_picker(false);
+            crate::providers::load(self);
+        }
+    }
+    fn picker_open_unpaid(&mut self, _tx: &mut Tx) -> bool {
+        self.close_picker(false);
+        crate::providers::load(self);
+        true
     }
 }
 

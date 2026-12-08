@@ -34,6 +34,7 @@ and the app's own phone UI is small enough to own.
 | Composer, send, stop/steer, permissions and question docks | done (phase 3b) |
 | Auto-refresh while a turn streams (0.6 s), slower when idle | done (phase 3b) |
 | Agent / model / effort pickers in the composer (shared `session-view::pickers`) | done (phase 3c) |
+| Provider connect (API keys via `POST /api/integration/:id/connect/key`) | done (phase 3d, keys only) |
 | Keep alive in background (foreground service) | phase 4 |
 | Polished phones UI, share, deep links, release signing | phase 4 |
 
