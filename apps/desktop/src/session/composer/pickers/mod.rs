@@ -54,8 +54,18 @@ impl PickerHost for App {
     fn picker_changed(&mut self, scope: &str) {
         saved::save(self, scope);
     }
-    fn picker_show_agent(&self) -> bool {
+    fn picker_agent_enabled(&self) -> bool {
         self.settings.show_agent || self.subagent_page().is_some()
+    }
+    fn picker_show_agent(&self) -> bool {
+        let scope = self.picker_scope();
+        let running = match &*self.route {
+            Route::Session { id, .. } => self.session(id).map(|i| i.agent.as_str()),
+            _ => None,
+        };
+        self.subagent_page().is_some()
+            || (self.settings.show_agent
+                && self.composer_ext.pickers.should_show_agent(&scope, running))
     }
     fn picker_search_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         self.shortcut(ev, tx)
@@ -229,7 +239,9 @@ impl App {
         if !confirmed.model.id.is_empty() {
             self.composer_ext.pickers.confirm_switched(sid, &confirmed.model);
         }
-        let show_agent = self.settings.show_agent || self.session(sid).is_some_and(|s| s.parent.is_some());
+        let show_agent = self.session(sid).is_some_and(|s| s.parent.is_some())
+            || (self.settings.show_agent
+                && self.composer_ext.pickers.should_show_agent(sid, Some(&confirmed.agent)));
         let pickers = &self.composer_ext.pickers;
         let agent = pickers.effective_agent(&confirmed.agent, show_agent);
         let landed = pickers.selections.get(sid).is_some_and(|held| {

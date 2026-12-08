@@ -80,6 +80,7 @@ struct ParsedModels {
 struct ParsedAgents {
     agents: Vec<String>,
     agent_models: HashMap<String, ModelRef>,
+    has_custom_agent: bool,
 }
 
 /// Per-server LRU cache of parsed catalog slices stored alongside [`super::PickerCatalog`].
@@ -200,12 +201,13 @@ impl Pickers {
         let cat = &mut *self.catalog;
         let prev_cid = cat.cache.active_agents;
         let next = cat.cache.agents.take(content_id).unwrap_or_else(|| {
-            let (agents, agent_models) = parse_agents_parts(agents);
-            ParsedAgents { agents, agent_models }
+            let (agents, agent_models, has_custom_agent) = parse_agents_parts(agents);
+            ParsedAgents { agents, agent_models, has_custom_agent }
         });
         let prev = ParsedAgents {
             agents: std::mem::replace(&mut cat.agents, next.agents),
             agent_models: std::mem::replace(&mut cat.agent_models, next.agent_models),
+            has_custom_agent: std::mem::replace(&mut cat.has_custom_agent, next.has_custom_agent),
         };
         if prev_cid != 0 {
             cat.cache.agents.insert(prev_cid, prev);
