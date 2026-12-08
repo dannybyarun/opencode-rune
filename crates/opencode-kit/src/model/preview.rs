@@ -5,8 +5,9 @@
 //! messages before any server answers, with no JSON to parse: decoding is a walk over
 //! length-prefixed fields.
 //!
-//! The layout is private to this module and versioned ([`VERSION`]): bytes of another version
-//! decode as none, and the session waits for the server as it would without a preview.
+//! The layout is private to this module and versioned ([`MIN_VERSION`]..=[`VERSION`]): older
+//! compatible versions decode cleanly while writes emit [`VERSION`]; unknown versions decode as
+//! none, and the session waits for the server as it would without a preview.
 
 use std::sync::Arc;
 
@@ -17,7 +18,9 @@ use crate::mention::{MentionKind, UserMention};
 use crate::prompt::PathAttachment;
 use crate::quote::PromptComment;
 
-/// Bumped with every change to the layout.
+/// Oldest layout [`decode`] still reads (`2` and `4` share `5`'s wire layout; `3` had `context_tokens`).
+pub const MIN_VERSION: u8 = 2;
+/// Current layout version written by [`encode`].
 pub const VERSION: u8 = 5;
 /// An inline file larger than this keeps its name and kind but not its bytes (the server's
 /// copy fills it in once it answers): a preview stays a few pages of the database.
@@ -136,10 +139,14 @@ pub fn decode_for_search(bytes: &[u8]) -> Option<Vec<Message>> {
     read(bytes, Extras::Skip)
 }
 
+fn supported(version: u8) -> bool {
+    (MIN_VERSION..=VERSION).contains(&version)
+}
+
 /// How many messages [`encode`]'s bytes hold, read from their head. None for other bytes.
 pub fn count(bytes: &[u8]) -> Option<usize> {
     let mut r = R { b: bytes, at: 0 };
-    if r.u8()? != VERSION {
+    if !supported(r.u8()?) {
         return None;
     }
     r.n()
@@ -150,13 +157,14 @@ enum Extras { Restore, Skip }
 
 fn read(bytes: &[u8], extras: Extras) -> Option<Vec<Message>> {
     let mut r = R { b: bytes, at: 0 };
-    if r.u8()? != VERSION {
+    let version = r.u8()?;
+    if !supported(version) {
         return None;
     }
     let n = r.n()?;
     let mut out = Vec::with_capacity(n.min(4096));
     for _ in 0..n {
-        out.push(read_message(&mut r, extras)?);
+        out.push(read_message(&mut r, version, extras)?);
     }
     (r.at == bytes.len()).then_some(out)
 }
@@ -301,15 +309,15 @@ fn message(w: &mut W, m: &Message) {
     }
 }
 
-fn read_message(r: &mut R<'_>, extras: Extras) -> Option<Message> {
+fn read_message(r: &mut R<'_>, version: u8, extras: Extras) -> Option<Message> {
     Some(match r.u8()? {
         0 => {
             let (id, text) = (r.s()?, r.s()?);
             match extras { Extras::Restore => read_user_extras(r, &id)?, Extras::Skip => skip_extras(r)? }
             Message::User { id, text }
         }
-        1 => Message::Assistant(read_assistant(r)?),
-        2 => Message::Note { id: r.s()?, text: r.s()?, failed: r.b()?, step: Box::new(read_assistant(r)?) },
+        1 => Message::Assistant(read_assistant(r, version)?),
+        2 => Message::Note { id: r.s()?, text: r.s()?, failed: r.b()?, step: Box::new(read_assistant(r, version)?) },
         3 => Message::Compaction(Compaction {
             id: r.s()?,
             status: match r.u8()? {
@@ -487,12 +495,15 @@ fn assistant(w: &mut W, a: &Assistant) {
     }
 }
 
-fn read_assistant(r: &mut R<'_>) -> Option<Assistant> {
+fn read_assistant(r: &mut R<'_>, version: u8) -> Option<Assistant> {
     let id = r.s()?;
     let completed = r.oi()?;
     let parts = (0..r.n()?).map(|_| read_part(r)).collect::<Option<Vec<_>>>()?;
     let cost = r.f()?;
     let tokens = read_tokens(r)?;
+    if version == 3 {
+        r.oi()?;
+    }
     let error = r.os()?;
     let failure = if r.b()? {
         Some(StepError { kind: r.s()?, message: r.s()?, status: r.oi()?.and_then(|s| u16::try_from(s).ok()), retry_after_ms: r.oi()?, body: r.os()? })

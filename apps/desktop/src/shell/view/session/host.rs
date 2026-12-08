@@ -346,7 +346,7 @@ impl session_view::TimelineHost for App {
     fn more_above(&self, session: &str) -> bool {
         // The boot record's preview of a longer session: its older messages land above it once
         // its server answers, so it is drawn as it will stand under them from the first frame.
-        self.pages.more_above(session) || self.launch.cold_transcript.as_ref().is_some_and(|cold| cold.id == session && cold.older)
+        self.pages.more_above(session) || self.launch.cold_transcripts.get(session).copied().unwrap_or(false)
     }
     fn watch_scroll_top(&self, session: &str) -> Option<Box<dyn Fn(rune::ScrollPos)>> {
         // `watch()` only clones an internal `Rc<Cell<f32>>`; read untracked so layout updates to

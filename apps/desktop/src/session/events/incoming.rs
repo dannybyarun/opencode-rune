@@ -279,10 +279,9 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             s.tail_page(&session);
             s.judge_sends_by_page(&session, &messages);
             s.check_sends();
-            let cold = s.launch.cold_transcript.as_ref().is_some_and(|c| c.id == session);
-            if cold {
-                s.launch.cold_transcript = None;
-            }
+            let active_srv = crate::servers::runtime::active(s).clone();
+            crate::restore::clear_boot_preview(s, &active_srv, &session);
+            let cold = s.launch.cold_transcripts.remove(&session).is_some();
             let first = !s.transcripts.contains_key(&session);
             let t = s.transcripts.entry(session.clone()).or_insert_with(|| Transcript { session: session.clone(), messages: vec![] });
             attachments::reconcile(&mut s.composer_ext.attach.echoes, t, &messages);
@@ -309,7 +308,7 @@ fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             // A restored or `--session` route verified via `Request::Lookup` returned 404: fall back to Home.
             let here = crate::servers::runtime::active(s);
             if s.route == Route::here(id.clone()) && !s.tabs.iter().any(|t| !t.is_draft() && t.server == *here && t.id == id) {
-                s.launch.cold_transcript = None;
+                s.launch.cold_transcripts.remove(&id);
                 *s.route = Route::Home;
                 return true;
             }
