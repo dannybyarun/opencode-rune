@@ -18,6 +18,9 @@ doctest = false
 # Rune twice and the linker rejects two `android_main` symbols.
 rune = { workspace = true, features = ["avif"] }
 opencode-kit = { path = "../../crates/opencode-kit" }
+# Bundled server: assets live in the APK, which is a zip; the rootfs is a plain tar.
+tar = "0.4"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [lints]
 workspace = true

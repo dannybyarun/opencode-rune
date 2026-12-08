@@ -29,6 +29,12 @@ jobs:
         with:
           key: android-arm64
 
+      - name: Cache bundled server downloads
+        uses: actions/cache@v4
+        with:
+          path: target/android-runtime-work
+          key: android-runtime-${{ hashFiles('scripts/android-runtime.py') }}
+
       - name: Install SDK + NDK
         env:
           ANDROID_SDK_ROOT: /usr/local/lib/android/sdk

@@ -49,6 +49,9 @@ scripts/android-build.sh --abi arm64-v8a
 
 CI: `.github/workflows/android.yml` builds and uploads the arm64 APK. It fetches Rune's Kotlin
 host at the exact revision pinned in `Cargo.toml`; keep that pin equal to the workspace pin.
+`apps/android` depends on `rune` through `workspace = true` on purpose: a second Rune entry with a
+different feature set compiles the crate twice and the linker rejects the duplicate
+`android_main` symbol.
 
 This machine cannot compile it (no `cargo`, 7.5 GB RAM), so CI/another machine is the build path.
 

@@ -1,33 +1,30 @@
-//! OpenCode (Rune) native Android client.
+//! OpenCode (Rune) native Android app.
 //!
-//! A phone-first shell: connect to an OpenCode server, list its sessions, open one. It talks to
-//! the server over HTTP with `opencode-kit`, the same client the desktop app uses, and renders
-//! with Rune.
+//! Self-contained: the app ships the OpenCode server (Alpine rootfs + the official `opencode`
+//! binary, see `runtime.rs`), boots it on 127.0.0.1 in the background, and talks to it over HTTP
+//! with `opencode-kit` — the same client the desktop app uses. No PC, no Termux, no URL to type.
 //!
-//! Phase 2 (this file): real network work off the UI thread, session list, error/empty/loading
-//! states. The transcript/composer (the `session-view` timeline) is phase 3; the session screen
-//! currently shows the selected id.
-//!
-//! There is no bundled server: run `opencode serve` on a computer (or in Termux) and enter its
-//! URL. See `docs/android-port.md`.
+//! Phase 3 (next): the `session-view` transcript and composer. The session screen still shows the
+//! selected id.
 
 #![forbid(unsafe_code)]
 
-use rune::tok::{self, type_};
-use rune::{App, AppHandle, AppSpec, Cx, El, TextEdit, col, el, text, text_input};
+mod runtime;
 
-const DEFAULT_SERVER: &str = "http://127.0.0.1:4096";
-/// The list shows the most recent sessions; phones scroll in phase 3.
+use rune::tok::{self, type_};
+use rune::{App, AppHandle, AppSpec, Cx, El, col, el, text};
+
 const MAX_ROWS: usize = 12;
 
 type SessionRow = (String, String); // (id, title)
 
 struct State {
-    server: TextEdit,
     handle: Option<AppHandle<State>>,
-    busy: bool,
+    booting: bool,
+    ready: bool,
+    status: String,
     error: Option<String>,
-    connected: bool,
+    busy: bool,
     sessions: Vec<SessionRow>,
     open: Option<SessionRow>,
 }
@@ -35,11 +32,12 @@ struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
-            server: TextEdit::new(DEFAULT_SERVER),
             handle: None,
-            busy: false,
+            booting: false,
+            ready: false,
+            status: "Starting…".into(),
             error: None,
-            connected: false,
+            busy: false,
             sessions: Vec::new(),
             open: None,
         }
@@ -79,98 +77,111 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .gap(12.0)
         .fill(t.bg);
 
+    if !s.ready {
+        page = page
+            .child(text("OpenCode").font(type_::TITLE).color(t.text))
+            .child(text("Runs on this phone — no server to set up.").font(type_::BODY).color(t.text_secondary))
+            .child(text(s.status.clone()).font(type_::BODY).color(t.text));
+        if let Some(err) = &s.error {
+            page = page
+                .child(text(err.clone()).font(type_::BODY).color(t.text_secondary))
+                .child(button("Try again", dark, |s: &mut State| start_boot(s)));
+        }
+        return page;
+    }
+
     if let Some((id, title)) = &s.open {
         page = page
             .child(text(title.clone()).font(type_::TITLE).color(t.text))
             .child(text(format!("Session {id}")).font(type_::BODY).color(t.text_secondary))
             .child(
-                text("Transcript and composer land in phase 3; the client and its session list work now.")
+                text("Transcript and composer land in phase 3; the bundled server and the session list work now.")
                     .font(type_::BODY)
                     .color(t.text_secondary),
             )
-            .child(back_button("Sessions", dark, |s: &mut State| s.open = None));
+            .child(button("Sessions", dark, |s: &mut State| s.open = None));
         return page;
     }
 
-    if s.connected {
+    page = page
+        .child(text("Sessions").font(type_::TITLE).color(t.text))
+        .child(text("On this device · 127.0.0.1:18888").font(type_::BODY).color(t.text_secondary))
+        .child(button(if s.busy { "Refreshing…" } else { "Refresh" }, dark, refresh));
+
+    if s.busy {
+        page = page.child(text("Loading…").font(type_::BODY).color(t.text_secondary));
+    } else if let Some(err) = &s.error {
         page = page
-            .child(
-                row_header(dark, &s.server.text, move |s: &mut State| {
-                    s.connected = false;
-                    s.error = None;
-                    s.sessions.clear();
-                }),
-            );
-        if s.busy {
-            page = page.child(text("Loading…").font(type_::BODY).color(t.text_secondary));
-        } else if let Some(err) = &s.error {
-            page = page
-                .child(text(err.clone()).font(type_::BODY).color(t.text))
-                .child(back_button("Try again", dark, |s: &mut State| {
-                    s.connected = false;
-                }));
-        } else if s.sessions.is_empty() {
-            page = page.child(text("No sessions on this server yet.").font(type_::BODY).color(t.text_secondary));
-        } else {
-            for (id, title) in s.sessions.clone() {
-                let pressed = (id.clone(), title.clone());
-                let row = el()
-                    .w_full()
-                    .padding(12.0)
-                    .radius(10.0)
-                    .fill(t.card)
-                    .on_press(move |s: &mut State| s.open = Some(pressed.clone()))
-                    .child(text(title).font(type_::BODY).color(t.text));
-                page = page.child(row);
-            }
+            .child(text(err.clone()).font(type_::BODY).color(t.text))
+            .child(button("Try again", dark, refresh));
+    } else if s.sessions.is_empty() {
+        page = page.child(text("No sessions yet.").font(type_::BODY).color(t.text_secondary));
+    } else {
+        for (id, title) in s.sessions.clone() {
+            let pressed = (id.clone(), title.clone());
+            let row = el()
+                .w_full()
+                .padding(12.0)
+                .radius(10.0)
+                .fill(t.card)
+                .on_press(move |s: &mut State| s.open = Some(pressed.clone()))
+                .child(text(title).font(type_::BODY).color(t.text));
+            page = page.child(row);
         }
-        return page;
-    }
-
-    let title = text("OpenCode").font(type_::TITLE).color(t.text);
-    let hint = text("Enter an OpenCode server. Run `opencode serve` on a computer, then use its address.")
-        .font(type_::BODY)
-        .color(t.text_secondary);
-
-    let field = text_input(&s.server, type_::BODY)
-        .key("server")
-        .label("Server URL")
-        .placeholder(DEFAULT_SERVER, t.text_secondary)
-        .color(t.text)
-        .w_full()
-        .h(44.0)
-        .padding(12.0)
-        .radius(10.0)
-        .fill(t.card)
-        .on_edit(|s: &mut State| &mut s.server);
-
-    let connect = el()
-        .key("connect")
-        .role("button")
-        .label("Connect")
-        .focusable(true)
-        .w_full()
-        .h(44.0)
-        .center()
-        .radius(10.0)
-        .fill(tok::accent(0, dark))
-        .on_press(connect)
-        .child(text(if s.busy { "Connecting…" } else { "Connect" }).font(type_::BODY).color(t.knob));
-
-    page = page.child(title).child(hint).child(field).child(connect);
-    if let Some(err) = &s.error {
-        page = page.child(text(err.clone()).font(type_::BODY).color(t.text_secondary));
     }
     page
 }
 
-fn connect(s: &mut State) {
-    if s.busy {
+/// The bundled server is already running from an earlier app process: reuse it.
+fn start_boot(s: &mut State) {
+    if s.booting {
         return;
     }
-    let url = s.server.text.trim().to_owned();
-    if !url.starts_with("http://") && !url.starts_with("https://") {
-        s.error = Some("The server address must start with http:// or https://.".into());
+    let Some(handle) = s.handle.clone() else {
+        s.error = Some("The app is still starting; try again.".into());
+        return;
+    };
+    s.booting = true;
+    s.error = None;
+    s.status = "Preparing…".into();
+    let spawned = rune::task::spawn("android-boot", move || {
+        let reporter = handle.clone();
+        let result = runtime::boot(move |msg| {
+            let msg = msg.to_owned();
+            reporter.update_if(move |s: &mut State, _| {
+                if s.status == msg {
+                    return false;
+                }
+                s.status = msg.clone();
+                true
+            });
+        });
+        handle.update_if(move |s: &mut State, _| {
+            s.booting = false;
+            match result {
+                Ok(()) => {
+                    s.ready = true;
+                    s.error = None;
+                    s.status = "Server ready".into();
+                    refresh(s);
+                }
+                Err(e) => {
+                    s.ready = false;
+                    s.status = "Could not start the bundled server.".into();
+                    s.error = Some(e);
+                }
+            }
+            true
+        });
+    });
+    if spawned.is_err() {
+        s.booting = false;
+        s.error = Some("Could not start the boot task.".into());
+    }
+}
+
+fn refresh(s: &mut State) {
+    if s.busy {
         return;
     }
     let Some(handle) = s.handle.clone() else {
@@ -180,16 +191,15 @@ fn connect(s: &mut State) {
     s.busy = true;
     s.error = None;
     let spawned = rune::task::spawn("android-sessions", move || {
-        let result = fetch_sessions(&url);
+        let result = fetch_sessions(runtime::BASE_URL);
         handle.update_if(move |s: &mut State, _| {
             s.busy = false;
             match result {
                 Ok(rows) => {
-                    s.connected = true;
                     s.sessions = rows;
                     s.error = None;
                 }
-                Err(e) => s.error = Some(format!("Could not reach {url}: {e}")),
+                Err(e) => s.error = Some(format!("Could not reach the bundled server: {e}")),
             }
             true
         });
@@ -200,7 +210,7 @@ fn connect(s: &mut State) {
     }
 }
 
-fn back_button(label: &'static str, dark: bool, on_press: impl Fn(&mut State) + 'static) -> El {
+fn button(label: &'static str, dark: bool, on_press: impl Fn(&mut State) + 'static) -> El {
     let t = tok::theme(dark);
     el()
         .role("button")
@@ -214,22 +224,16 @@ fn back_button(label: &'static str, dark: bool, on_press: impl Fn(&mut State) + 
         .child(text(label).font(type_::BODY).color(t.text))
 }
 
-fn row_header(dark: bool, server: &str, change: impl Fn(&mut State) + 'static) -> El {
-    let t = tok::theme(dark);
-    let host = server.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_owned();
-    col()
-        .w_full()
-        .gap(10.0)
-        .child(text("Sessions").font(type_::TITLE).color(t.text))
-        .child(text(host).font(type_::BODY).color(t.text_secondary))
-        .child(back_button("Change server", dark, change))
-}
-
 pub fn start() {
     let spec = AppSpec::new("OpenCode", (360.0, 800.0), State::default, view);
     let app = App::new(spec);
     let handle = app.handle();
-    app.init(move || State { handle: Some(handle), ..State::default() }).run();
+    app.init(move || {
+        let mut state = State { handle: Some(handle), ..State::default() };
+        start_boot(&mut state);
+        state
+    })
+    .run();
 }
 
 rune::android_main!(start);

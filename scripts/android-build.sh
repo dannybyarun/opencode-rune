@@ -119,6 +119,18 @@ OUT="$ROOT/target/android/$PKG/$ABI"
 rm -rf "$OUT"
 mkdir -p "$OUT/classes" "$OUT/dex" "$OUT/apk/lib/$ABI"
 
+# The bundled server (Alpine rootfs + opencode + proot) only exists for arm64; other ABIs build
+# the client alone. Downloads are cached under target/android-runtime-work.
+if [ "$ABI" = "arm64-v8a" ] && [ "${SKIP_RUNTIME:-0}" != "1" ]; then
+  echo "Staging the bundled OpenCode runtime (rootfs + proot)..."
+  python3 "$ROOT/scripts/android-runtime.py" \
+    --work "$ROOT/target/android-runtime-work" \
+    --assets "$OUT/apk/assets/opencode" \
+    --jni "$OUT/apk/lib/$ABI"
+elif [ "$ABI" != "arm64-v8a" ]; then
+  echo "warning: no bundled server for $ABI; building the client only" >&2
+fi
+
 echo "Compiling Kotlin host (dev.rune)..."
 kotlinc -cp "$ANDROID_JAR" -jvm-target 11 -d "$OUT/classes.jar" "$KOTLIN_SRC"/*.kt
 
@@ -143,7 +155,10 @@ echo "Packaging APK..."
 
 cp "$OUT/dex/classes.dex" "$OUT/apk/classes.dex"
 cp "$SO_PATH" "$OUT/apk/lib/$ABI/lib${LIB_STEM}.so"
-(cd "$OUT/apk" && zip -q -r "$OUT/unaligned.apk" classes.dex "lib/$ABI/lib${LIB_STEM}.so")
+(cd "$OUT/apk" && zip -q -r "$OUT/unaligned.apk" classes.dex "lib/$ABI")
+if [ -d "$OUT/apk/assets" ]; then
+  (cd "$OUT/apk" && zip -q -r "$OUT/unaligned.apk" assets)
+fi
 
 "$BUILD_TOOLS/zipalign" -f -p 4 "$OUT/unaligned.apk" "$OUT/aligned.apk"
 
