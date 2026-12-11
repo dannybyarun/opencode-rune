@@ -389,6 +389,31 @@ fn button_label(label: &'static str, dark: bool, on_press: impl Fn(&mut State) +
         .child(text(label).font(type_::BODY).color(t.text))
 }
 
+/// Desktop's Compact: the server summarizes the session into a fresh context.
+fn compact_press(s: &mut State, id: String) {
+    let Some(handle) = s.handle.clone() else {
+        return;
+    };
+    s.send_error = None;
+    let spawned = rune::task::spawn("android-compact", move || {
+        let result = server().and_then(|server| {
+            server
+                .compact(&id, "", None)
+                .map_err(|e| e.to_string())
+        });
+        handle.update_if(move |s: &mut State, _tx| {
+            match &result {
+                Ok(()) => back_to_session(s),
+                Err(e) => s.send_error = Some(format!("Could not compact the session: {e}")),
+            }
+            true
+        });
+    });
+    if spawned.is_err() {
+        s.send_error = Some("Could not start the compact task.".into());
+    }
+}
+
 /// Exports the session as Desktop's Export does (`{ info, messages }`), then asks where to save it.
 fn export_press(s: &mut State, id: String) {
     let Some(handle) = s.handle.clone() else {
@@ -492,6 +517,13 @@ pub(crate) fn actions_page(s: &State, cx: &mut Cx<State>) -> El {
             "Hide it from the session list",
             false,
             move |s: &mut State| archive_press(s, id.clone()),
+            dark,
+        ))
+        .child(action_card(
+            "Compact",
+            "Summarize the conversation to free context",
+            false,
+            move |s: &mut State| compact_press(s, id.clone()),
             dark,
         ))
         .child(action_card(
