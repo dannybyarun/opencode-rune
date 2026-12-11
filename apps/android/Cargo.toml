@@ -1,0 +1,31 @@
+[package]
+name = "opencode-android"
+version = "0.0.1"
+description = "OpenCode (Rune) native Android shell"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "opencode_android"
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+test = false
+doctest = false
+
+[dependencies]
+# `workspace = true` keeps one `rune` package id: a second, differently-featured entry compiles
+# Rune twice and the linker rejects two `android_main` symbols.
+rune = { workspace = true, features = ["avif"] }
+opencode-kit = { path = "../../crates/opencode-kit" }
+opencode-platform = { path = "../../crates/opencode-platform" }
+session-view = { path = "../../crates/session-view" }
+rune-kit = { workspace = true, features = ["markdown", "mermaid", "math"] }
+rune-knobs.workspace = true
+serde_json.workspace = true
+# Bundled server: assets live in the APK, which is a zip; the rootfs is a plain tar.
+tar = "0.4"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[lints]
+workspace = true
