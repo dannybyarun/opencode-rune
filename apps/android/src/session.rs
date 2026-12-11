@@ -389,6 +389,41 @@ fn button_label(label: &'static str, dark: bool, on_press: impl Fn(&mut State) +
         .child(text(label).font(type_::BODY).color(t.text))
 }
 
+/// Exports the session as Desktop's Export does (`{ info, messages }`), then asks where to save it.
+fn export_press(s: &mut State, id: String) {
+    let Some(handle) = s.handle.clone() else {
+        return;
+    };
+    s.send_error = None;
+    let spawned = rune::task::spawn("android-export", move || {
+        let result = server().and_then(|server| server.export_session(&id).map_err(|e| e.to_string()));
+        handle.update_if(move |s: &mut State, tx| {
+            match result {
+                Ok((name, text)) => {
+                    let options = rune::FileDialogOptions {
+                        file_name: Some(name),
+                        ..Default::default()
+                    };
+                    tx.pick_save_file(options, move |s: &mut State, result, _tx| match result {
+                        Ok(Some(file)) => {
+                            if let Err(e) = file.write_bytes(text.as_bytes()) {
+                                s.send_error = Some(format!("Could not write the export: {e}"));
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(e) => s.send_error = Some(format!("Could not open the save dialog: {e}")),
+                    });
+                }
+                Err(e) => s.send_error = Some(format!("Could not export the session: {e}")),
+            }
+            true
+        });
+    });
+    if spawned.is_err() {
+        s.send_error = Some("Could not start the export task.".into());
+    }
+}
+
 /// Archives the session (`PATCH /api/session/:id` archive), then returns to the list.
 fn archive_press(s: &mut State, id: String) {
     let Some(handle) = s.handle.clone() else {
@@ -457,6 +492,13 @@ pub(crate) fn actions_page(s: &State, cx: &mut Cx<State>) -> El {
             "Hide it from the session list",
             false,
             move |s: &mut State| archive_press(s, id.clone()),
+            dark,
+        ))
+        .child(action_card(
+            "Export",
+            "Save this session as JSON",
+            false,
+            move |s: &mut State| export_press(s, id.clone()),
             dark,
         ))
         .child(action_card(
